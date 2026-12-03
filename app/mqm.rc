@@ -1,0 +1,80 @@
+// mqm.rc - 대화 상자와 버전 정보 (UTF-8, BOM 없음)
+#pragma code_page(65001)
+
+#include "resource.h"
+#include "afxres.h"
+
+LANGUAGE LANG_KOREAN, SUBLANG_DEFAULT
+
+IDD_TARGET DIALOGEX 0, 0, 440, 260
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "대상 선택"
+FONT 9, "맑은 고딕", 400, 0, 0x81
+BEGIN
+    LTEXT           "감시할 창(UI 스레드)을 고르세요. 비트수가 다르면 맞는 쪽 mqm을 자동으로 실행합니다.",IDC_TARGET_HINT,7,7,426,10
+    CONTROL         "",IDC_TARGET_LIST,"SysListView32",LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,7,21,426,212
+    PUSHBUTTON      "새로 고침",IDC_REFRESH,7,239,60,14
+    DEFPUSHBUTTON   "연결",IDOK,319,239,54,14
+    PUSHBUTTON      "취소",IDCANCEL,379,239,54,14
+END
+
+IDD_OPTIONS DIALOGEX 0, 0, 280, 214
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "설정"
+FONT 9, "맑은 고딕", 400, 0, 0x81
+BEGIN
+    GROUPBOX        "임계값",IDC_STATIC,7,7,266,50
+    LTEXT           "큐 대기 시간 (ms)",IDC_STATIC,16,22,110,10
+    EDITTEXT        IDC_THR_WAIT,130,20,60,13,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "처리 시간 (ms)",IDC_STATIC,16,39,110,10
+    EDITTEXT        IDC_THR_DUR,130,37,60,13,ES_AUTOHSCROLL
+    GROUPBOX        "측정",IDC_STATIC,7,62,266,58
+    LTEXT           "큐 깊이 프로브 주기 (ms, 0 = 끔)",IDC_STATIC,16,77,110,10
+    EDITTEXT        IDC_PROBE_MS,130,75,60,13,ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "다른 스레드가 SendMessage로 보낸 메시지 측정",IDC_OPT_SENT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,92,250,10
+    CONTROL         "PostMessage 송신자 추적 (스레드, 호출 위치)",IDC_OPT_POST,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,105,250,10
+    GROUPBOX        "자동 기록",IDC_STATIC,7,125,266,62
+    CONTROL         "임계를 넘으면 전후 구간을 파일로 저장",IDC_AUTOCAPTURE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,139,250,10
+    LTEXT           "이전 구간 (초)",IDC_STATIC,16,155,60,10
+    EDITTEXT        IDC_PRE_SEC,80,153,36,13,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "이후 구간 (초)",IDC_STATIC,130,155,60,10
+    EDITTEXT        IDC_POST_SEC,194,153,36,13,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "저장 폴더",IDC_STATIC,16,171,60,10
+    EDITTEXT        IDC_CAPTURE_DIR,80,169,186,13,ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "확인",IDOK,159,193,54,14
+    PUSHBUTTON      "취소",IDCANCEL,219,193,54,14
+END
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041204b0"
+        BEGIN
+            VALUE "FileDescription", "mqm - 메시지 큐 모니터"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "mqm"
+            VALUE "ProductName", "mqm"
+            VALUE "ProductVersion", "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x412, 1200
+    END
+END
+
+// MFC 표준 리소스 (정적 링크 시 필요)
+#define _AFX_NO_SPLITTER_RESOURCES
+#define _AFX_NO_OLE_RESOURCES
+#define _AFX_NO_TRACKER_RESOURCES
+#define _AFX_NO_PROPERTY_RESOURCES
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+#include "afxres.rc"
