@@ -304,6 +304,10 @@ void Analyzer::GetQueueSnapshot(uint64_t atQpc, QueueSnapshot& out)
         if (r.type == MQM_REC_MSG && IsQueuedPost(r.message)) {
             frontier = PostQpc(r);
             found = true;
+        } else if (r.type == MQM_REC_PROBE) {
+            // 프로브도 큐를 거쳐 온 메시지다 (qpc = 보낸 시각). 큐가 비어 한가할 때는 프로브가 기준 시각을 끌고 간다.
+            frontier = r.qpc;
+            found = true;
         }
     }
     if (found) {

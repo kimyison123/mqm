@@ -254,7 +254,7 @@ void CMainFrame::CreateLists()
     m_listQueue.InsertColumn(1, L"쌓인 건수", LVCFMT_RIGHT, Dpi(100));
     m_listQueue.InsertColumn(2, L"비율(%)", LVCFMT_RIGHT, Dpi(80));
     m_listQueue.InsertColumn(3, L"가장 오래 기다린 것(ms)", LVCFMT_RIGHT, Dpi(160));
-    m_listQueue.InsertColumn(4, L"지금 (추정)", LVCFMT_RIGHT, Dpi(110));
+    m_listQueue.InsertColumn(4, L"지금 (추정)", LVCFMT_RIGHT, Dpi(140));
 
     m_listPost.Create(style, r, this, IDC_LIST_POST);
     m_listPost.SetExtendedStyle(ex);
@@ -1115,7 +1115,7 @@ std::wstring CMainFrame::QueueText(size_t row, int col)
         case 2: return q.total ? L"100.0" : L"";
         case 4:
             if (liveShown) return FmtCount((uint64_t)q.liveTotal);
-            return IsLive() ? L"송신자 추적을 켜면 표시" : L"";
+            return IsLive() ? L"송신자 추적 필요" : L"";
         default: return L"";
         }
     }

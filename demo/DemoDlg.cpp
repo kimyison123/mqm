@@ -152,7 +152,7 @@ void CDemoDlg::Toggle(Scenario sc)
     LONG costUs = g_demo.floodCostUs;
     CString capacity(L"처리 시간 0 → 보내는 대로 처리");
     if (costUs > 0)
-        capacity.Format(L"건당 %.3g ms 처리 → 초당 %s건까지만 처리 가능", costUs / 1000.0,
+        capacity.Format(L"건당 %.3g ms 처리 → 초당 %s건이 한계 (꺼내는 시간이 더해져 실제로는 조금 적음)", costUs / 1000.0,
                         (LPCWSTR)CDashWnd::Comma(1000000 / costUs));
 
     CString text, detail;
@@ -163,6 +163,13 @@ void CDemoDlg::Toggle(Scenario sc)
                     (LPCWSTR)CDashWnd::Comma(g_demo.floodRate), kinds);
         Log(text);
         Log(capacity, true);
+        if (costUs > 0) {
+            // 부하 = 보내는 속도 x 건당 처리 시간. 100%면 UI 스레드가 쉴 틈이 없고, 넘으면 큐가 쌓인다.
+            CString load;
+            load.Format(L"부하 %.0f%% (속도 x 건당 처리 시간) - 100%%에 가까우면 밀리기 시작하고, 넘으면 계속 쌓입니다.",
+                        (double)g_demo.floodRate * (double)costUs / 10000.0);
+            Log(load, true);
+        }
         if (threads > 1) {
             detail = L"스레드별 비율:";
             for (int i = 0; i < threads; i++) {

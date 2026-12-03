@@ -197,7 +197,7 @@ void CDashWnd::Draw(CDC& dc, const CRect& rc)
     back = kTile;
     color = kGreen;
     if (m_d.timerGapMs >= 1000) {
-        value.Format(L"%s ms 멈춤", (LPCWSTR)Comma(m_d.timerGapMs));
+        value.Format(L"%.1f초 멈춤", m_d.timerGapMs / 1000.0);
         back = kTileBad;
         color = kRed;
     } else if (m_d.timerGapMs >= 150) {
