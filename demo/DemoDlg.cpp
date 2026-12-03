@@ -42,8 +42,8 @@ BOOL CDemoDlg::OnInitDialog()
     SetDlgItemInt(IDC_BURST_COUNT, 15000, FALSE);
     SetDlgItemInt(IDC_SLOW_MS, 300, FALSE);
     SetDlgItemInt(IDC_SLOW_PERIOD, 500, FALSE);
-    SetDlgItemInt(IDC_SENT_MS, 30, FALSE);
-    SetDlgItemInt(IDC_SENT_PERIOD, 50, FALSE);
+    SetDlgItemInt(IDC_SENT_MS, 100, FALSE);
+    SetDlgItemInt(IDC_SENT_PERIOD, 150, FALSE);
     SetDlgItemInt(IDC_IDLE_MS, 150, FALSE);
     SetDlgItemInt(IDC_SELF_COUNT, 50, FALSE);
     SetDlgItemInt(IDC_DURATION, 10, FALSE);

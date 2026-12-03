@@ -186,7 +186,8 @@ const BYTE* g_stkData;
 
 BOOL CALLBACK ReadStackMem(HANDLE hProcess, DWORD64 addr, PVOID buf, DWORD size, LPDWORD read)
 {
-    if (addr >= g_stkBase && addr + size <= g_stkBase + g_stkLen) {
+    // addr + size로 비교하면 안 된다. 32비트 대상에서 DbgHelp가 0xFFFFFFFC 같은 주소를 물어 오면 넘쳐서 통과한다.
+    if (g_stkData && addr >= g_stkBase && addr - g_stkBase < g_stkLen && size <= g_stkLen - (size_t)(addr - g_stkBase)) {
         memcpy(buf, g_stkData + (size_t)(addr - g_stkBase), size);
         if (read) *read = size;
         return TRUE;

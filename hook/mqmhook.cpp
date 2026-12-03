@@ -68,7 +68,7 @@ struct SentEnt {
 static CurMsg   g_cur;
 static uint64_t g_gapStart;
 static uint64_t g_pumpEnter;     // 지금 들어가 있는 펌프 호출의 시작 시각 (0 = 펌프 호출 안이 아님)
-static uint64_t g_stallMinTicks; // 펌프 안 지연으로 기록하는 최소 길이 (20ms)
+static uint64_t g_stallMinTicks; // 펌프 안 지연으로 기록하는 최소 길이 (1ms)
 static uint64_t g_ticksPerMs;
 static LONG     g_whDequeues;    // WH_GETMESSAGE 훅이 알려 준 꺼냄 횟수 (인라인 경로와 겹치지 않게 하는 용도)
 static LONG     g_dispatchDepth;
@@ -241,7 +241,7 @@ static void TryAttach(DWORD tid)
     g_ticksPerMs = (uint64_t)(h->qpcFreq / 1000);
     if (g_ticksPerMs == 0) g_ticksPerMs = 1;
     g_gapMinTicks = g_ticksPerMs;
-    g_stallMinTicks = g_ticksPerMs * 20;
+    g_stallMinTicks = g_ticksPerMs;
     g_lastAliveCheck = GetTickCount();
     ResetThreadState();
 
@@ -327,7 +327,19 @@ static void PumpLeave()
     if (!g_cur.active) SetGap(Qpc());
 }
 
-// WH_GETMESSAGE 훅에서 호출. 메시지 1건을 큐에서 꺼냈다.
+// PostMessage로 큐에 들어가는 메시지인지. 입력, 타이머, 그리기는 필요할 때 만들어지는 메시지라
+// MSG.time이 "큐에 들어간 시각"이라고 믿을 수 없다.
+static inline bool IsPostedKind(UINT msg)
+{
+    if (msg == WM_TIMER || msg == WM_PAINT || msg == 0x0118 /* WM_SYSTIMER */ || msg == WM_QUIT) return false;
+    if (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) return false;
+    if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) return false;
+    if (msg >= 0x00A0 && msg <= 0x00AD) return false;  // WM_NCMOUSEMOVE ~ WM_NCXBUTTONDBLCLK
+    if (msg == 0x00FF /* WM_INPUT */ || (msg >= 0x0240 && msg <= 0x024F) /* 터치, 포인터 */) return false;
+    return true;
+}
+
+// 메시지 1건을 큐에서 꺼냈다 (인라인 후킹한 펌프 함수가 돌아올 때, 또는 WH_GETMESSAGE 훅에서 호출).
 static void OnDequeue(MSG* m)
 {
     MqmHeader* h = g_hdr;
@@ -340,10 +352,19 @@ static void OnDequeue(MSG* m)
 
     // 이 메시지가 큐에서 기다리는 동안 스레드는 펌프 호출 안에 있었다. 한가했다면 바로 꺼냈을 것이므로
     // 그 시간은 펌프 호출 안에서 다른 일(다른 스레드가 보낸 메시지 처리 등)에 붙잡혀 있던 시간이다.
+    // 보낸 시각을 믿을 수 있는 메시지만 근거로 삼는다: 프로브(모니터가 보낸 시각을 정확히 안다)와 post된 메시지.
     // Sent 추적을 켰으면 그쪽이 정확히 재므로 여기서는 기록하지 않는다.
-    if (g_pumpEnter && wait >= 36 && !(h->options & MQM_OPT_SENT)) {
+    bool isProbe = (m->message == g_probeMsg && m->hwnd == NULL && g_probeMsg != 0);
+    if (g_pumpEnter && !(h->options & MQM_OPT_SENT)) {
         uint64_t inPump = now - g_pumpEnter;
-        uint64_t waited = (uint64_t)(wait - 16) * g_ticksPerMs;  // MSG.time의 단위(최대 16ms)만큼 덜 잡는다
+        uint64_t waited = 0;
+        if (isProbe) {
+            MqmProbeSlot* ps = &h->probes[(uint32_t)m->wParam % MQM_PROBE_SLOTS];
+            uint64_t postQpc = (uint64_t)ps->postQpc;
+            if ((LONG)m->wParam == ps->id && postQpc && now > postQpc) waited = now - postQpc;
+        } else if (wait > 16 && IsPostedKind(m->message)) {
+            waited = (uint64_t)(wait - 16) * g_ticksPerMs;  // MSG.time의 단위(최대 16ms)만큼 덜 잡는다
+        }
         uint64_t stall = inPump < waited ? inPump : waited;
         if (stall >= g_stallMinTicks) {
             MqmRecord r;
@@ -359,7 +380,7 @@ static void OnDequeue(MSG* m)
     }
     g_pumpEnter = 0;  // 같은 펌프 호출에서 두 번 기록하지 않는다
 
-    if (m->message == g_probeMsg && m->hwnd == NULL && g_probeMsg != 0) {
+    if (isProbe) {
         MqmProbeSlot* ps = &h->probes[(uint32_t)m->wParam % MQM_PROBE_SLOTS];
         if ((LONG)m->wParam == ps->id) {
             MqmRecord r;

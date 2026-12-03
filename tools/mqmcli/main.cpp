@@ -25,6 +25,27 @@ static void Out(const std::wstring& s)
     fflush(stdout);
 }
 
+// 예기치 않게 죽으면 어디서 죽었는지 남긴다 (모듈 기준 주소라 맵/PDB로 찾을 수 있다).
+static LONG WINAPI OnCrash(EXCEPTION_POINTERS* ep)
+{
+    void* at = ep->ExceptionRecord->ExceptionAddress;
+    HMODULE mod = NULL;
+    wchar_t name[MAX_PATH] = L"?";
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)at, &mod) && mod)
+        GetModuleFileNameW(mod, name, MAX_PATH);
+    const wchar_t* base = wcsrchr(name, L'\\');
+    char line[512];
+    int n = _snprintf(line, sizeof(line), "\nmqmcli crashed: code 0x%08lX at %ls+0x%IX (thread %lu)\n",
+                      (unsigned long)ep->ExceptionRecord->ExceptionCode, base ? base + 1 : name,
+                      (size_t)((char*)at - (char*)mod), (unsigned long)GetCurrentThreadId());
+    if (n > 0) {
+        fwrite(line, 1, (size_t)n, stdout);
+        fflush(stdout);
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 static bool ByTotalDur(const MsgStat& a, const MsgStat& b) { return a.sumDur > b.sumDur; }
 static bool ByCount(const PostStat& a, const PostStat& b) { return a.count > b.count; }
 
@@ -293,6 +314,7 @@ static int CmdAttach(int argc, wchar_t** argv)
 
 int main()
 {
+    SetUnhandledExceptionFilter(OnCrash);
     SetConsoleOutputCP(CP_UTF8);
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);

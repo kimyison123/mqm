@@ -269,7 +269,8 @@ void Analyzer::AddOne(const MqmRecord& r)
             m_tot.gapCount++;
             AddSpan(r.qpc, r.dur, F_GAP);
         }
-        if (over && r.type != MQM_REC_GAP) {
+        // 펌프 밖 시간은 정상적인 유휴 작업일 수 있어 임계 초과로 세지 않는다. 펌프 안 지연은 Sent 처리와 같은 것이므로 센다.
+        if (over && (r.type != MQM_REC_GAP || (r.flags & MQM_F_INPUMP))) {
             m_tot.overCount++;
             if (!m_trigPending) {
                 m_trigPending = true;
