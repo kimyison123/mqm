@@ -7,6 +7,15 @@ $ErrorActionPreference = "Stop"
 $Bin = (Resolve-Path $Bin).Path
 $failed = $false
 
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class SmokeWin {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+}
+"@
+
 # 대상, 시나리오, 요약 줄에서 0보다 커야 하는 값 (정규식의 첫 번째 묶음)
 $cases = @(
     @{ exe = "testtarget"; scenario = "mix";      checks = @('Posted ([\d,]+),', 'Sent ([\d,]+),') },
@@ -25,7 +34,15 @@ foreach ($bits in 64, 32) {
         if ($case.exe -eq "testtarget") { $argList += "40" }
         $target = Start-Process -FilePath $exe -ArgumentList $argList -PassThru
         Start-Sleep -Seconds 2
-        $out = & "$Bin\mqmcli$bits.exe" attach $target.Id --sec 5 --post --nocapture 2>&1 | Out-String
+        $attachArgs = @("attach", $target.Id)
+        if ($case.exe -eq "mqmdemo") {
+            # 데모는 창이 둘이다. 메시지를 받는 "대상 창"의 스레드에 붙어야 한다.
+            $procId = 0
+            $tid = [SmokeWin]::GetWindowThreadProcessId([SmokeWin]::FindWindow("MqmDemoTarget", $null), [ref]$procId)
+            Write-Host "대상 창 스레드: $tid"
+            $attachArgs += $tid
+        }
+        $out = & "$Bin\mqmcli$bits.exe" @attachArgs --sec 5 --post --nocapture 2>&1 | Out-String
         $code = $LASTEXITCODE
         Write-Host $out
         if (-not $target.HasExited) { Stop-Process -Id $target.Id -Force }

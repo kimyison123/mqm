@@ -205,7 +205,9 @@ void Monitor::ThreadLoop()
                     m_probePostQpc = qpcBefore;
                     m_probePostCount = countBefore;
                 } else if (e == ERROR_NOT_ENOUGH_QUOTA) {
+                    // 프로브조차 넣을 수 없다 = 지금 큐가 한도까지 차 있다.
                     m_queueFull = true;
+                    m_an.NoteDepth(qpcBefore, kQueueLimit);
                 }
             }
         }

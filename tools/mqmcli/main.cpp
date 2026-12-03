@@ -175,8 +175,10 @@ static int CmdAttach(int argc, wchar_t** argv)
         if (st.targetExited) cur = L"(대상 종료)";
         // 프로브가 오래 돌아오지 않으면 그동안 꺼낸 수가 큐 깊이의 하한이다.
         std::wstring depthText = Fmt(L"%d", depth);
-        if (st.probePending && st.probePendingMs > 500.0)
-            depthText = Fmt(L">=%lld", (long long)st.probePendingDequeued);
+        if (st.probePending && st.probePendingMs > 500.0) {
+            long long lower = st.probePendingDequeued > depth ? (long long)st.probePendingDequeued : (long long)depth;
+            depthText = Fmt(L">=%lld", lower);
+        }
         Out(Fmt(L"%3d %8u %7u %13u %13ls %5.1f %6.1f %4.1f %7ls  %ls\n", s + 1, dq, posted, maxWait,
                 FmtMs(maxDur / 1000.0).c_str(), busy * 100.0 / window, sent * 100.0 / window,
                 gap * 100.0 / window, depthText.c_str(), cur.c_str()));

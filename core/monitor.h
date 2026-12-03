@@ -9,6 +9,8 @@
 
 namespace mqm {
 
+const int kQueueLimit = 10000;  // 스레드당 posted 메시지 한도 (Windows 기본값)
+
 struct MonitorConfig {
     SessionOptions opt;
     int      probeIntervalMs;  // 0이면 프로브를 보내지 않는다

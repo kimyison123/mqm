@@ -673,14 +673,17 @@ void CMainFrame::UpdateInfo()
     std::wstring line2;
     if (st.running && !st.targetExited) {
         if (st.queueFull) {
-            line2 = L"큐 한도 도달: 프로브를 넣을 수 없음";
-        } else if (st.probePending && st.probePendingMs > 500.0) {
-            line2 = Fmt(L"큐 지연 %.1f초 이상 (프로브 대기 중, 그동안 %ls건 꺼냄)", st.probePendingMs / 1000.0,
-                        FmtCount((uint64_t)(st.probePendingDequeued > 0 ? st.probePendingDequeued : 0)).c_str());
+            line2 = Fmt(L"큐가 가득 참 (한도 %ls건) - 지금 보내는 PostMessage는 실패합니다",
+                        FmtCount((uint64_t)kQueueLimit).c_str());
         } else if (t.lastDepth >= 0) {
-            line2 = Fmt(L"큐 깊이 %ls건 (지연 %ls ms, 최대 %ls건)", FmtCount((uint64_t)t.lastDepth).c_str(),
-                        FmtMs(an.TicksToMs(t.lastProbeDelay)).c_str(),
-                        FmtCount((uint64_t)(t.maxDepth > 0 ? t.maxDepth : 0)).c_str());
+            // 깊이는 "그 메시지를 보낸 시점" 기준이라 큐가 밀릴수록 늦게 알게 된다.
+            uint64_t now = QpcNow();
+            double ageMs = now > t.lastDepthQpc ? an.TicksToMs(now - t.lastDepthQpc) : 0.0;
+            line2 = Fmt(L"큐 깊이 %ls건", FmtCount((uint64_t)t.lastDepth).c_str());
+            if (ageMs >= 500.0) line2 += Fmt(L" (%.1f초 전 기준)", ageMs / 1000.0);
+            line2 += Fmt(L", 최대 %ls건", FmtCount((uint64_t)(t.maxDepth > 0 ? t.maxDepth : 0)).c_str());
+            if (st.probePending && st.probePendingMs > 500.0)
+                line2 += Fmt(L"   |   큐 지연 %.1f초 이상", st.probePendingMs / 1000.0);
         } else {
             line2 = m_cfg.probeIntervalMs > 0 ? L"큐 깊이 측정 중" : L"큐 깊이 프로브 꺼짐";
         }

@@ -99,11 +99,13 @@
     <ClCompile Include="DashWnd.cpp" />
     <ClCompile Include="Demo.cpp" />
     <ClCompile Include="DemoDlg.cpp" />
+    <ClCompile Include="TargetWnd.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="DashWnd.h" />
     <ClInclude Include="Demo.h" />
     <ClInclude Include="DemoDlg.h" />
+    <ClInclude Include="TargetWnd.h" />
     <ClInclude Include="pch.h" />
     <ClInclude Include="resource.h" />
   </ItemGroup>

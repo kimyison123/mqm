@@ -93,13 +93,6 @@ void CDashWnd::ClearHistory()
     m_hist.clear();
 }
 
-void CDashWnd::RedrawNow()
-{
-    if (!GetSafeHwnd()) return;
-    Invalidate(FALSE);
-    UpdateWindow();
-}
-
 BOOL CDashWnd::OnEraseBkgnd(CDC*)
 {
     return TRUE;
@@ -158,7 +151,7 @@ void CDashWnd::Draw(CDC& dc, const CRect& rc)
     dc.SetBkMode(TRANSPARENT);
 
     int gap = Dpi(6);
-    int tileH = Dpi(70);
+    int tileH = Dpi(66);
     int tileW = (rc.Width() - gap * 2) / 3;
     CRect t[6];
     for (int i = 0; i < 6; i++) {
@@ -172,17 +165,17 @@ void CDashWnd::Draw(CDC& dc, const CRect& rc)
 
     // 1행: 보낸 수 / 처리한 수 / 실패
     sub.Format(L"초당 %s건", (LPCWSTR)Comma((LONG64)(m_d.postRate + 0.5)));
-    Tile(dc, t[0], L"보낸 수 (PostMessage 성공)", Comma(m_d.posted), sub, kValue, kTile);
+    Tile(dc, t[0], L"보낸 수 (post 성공)", Comma(m_d.posted), sub, kValue, kTile);
 
     sub.Format(L"초당 %s건", (LPCWSTR)Comma((LONG64)(m_d.procRate + 0.5)));
     Tile(dc, t[1], L"처리한 수", Comma(m_d.processed), sub, kValue, kTile);
 
     if (m_d.fail > 0) {
-        if (m_d.lastError == ERROR_NOT_ENOUGH_QUOTA) sub = L"GetLastError() = 1816 (큐 한도 초과)";
-        else sub.Format(L"GetLastError() = %u", m_d.lastError);
-        Tile(dc, t[2], L"PostMessage 실패 (FALSE 반환)", Comma(m_d.fail), sub, kRed, kTileBad);
+        if (m_d.lastError == ERROR_NOT_ENOUGH_QUOTA) sub = L"오류 1816 (큐 한도 초과)";
+        else sub.Format(L"오류 %u", m_d.lastError);
+        Tile(dc, t[2], L"PostMessage 실패 (FALSE)", Comma(m_d.fail), sub, kRed, kTileBad);
     } else {
-        Tile(dc, t[2], L"PostMessage 실패 (FALSE 반환)", L"0", L"아직 없음", kValue, kTile);
+        Tile(dc, t[2], L"PostMessage 실패 (FALSE)", L"0", L"아직 없음", kValue, kTile);
     }
 
     // 2행: 밀린 수 / 대기 시간 / 화면 반응
@@ -199,7 +192,7 @@ void CDashWnd::Draw(CDC& dc, const CRect& rc)
     color = kValue;
     if (m_d.latencyMs >= 1000) { back = kTileBad; color = kRed; }
     else if (m_d.latencyMs >= 200) { back = kTileWarn; color = kOrange; }
-    Tile(dc, t[4], L"큐 대기 시간 (보낸 뒤 처리까지)", value, sub, color, back);
+    Tile(dc, t[4], L"큐 대기 시간", value, sub, color, back);
 
     back = kTile;
     color = kGreen;
@@ -214,7 +207,7 @@ void CDashWnd::Draw(CDC& dc, const CRect& rc)
     } else {
         value = L"정상";
     }
-    Tile(dc, t[5], L"화면 반응 (WM_TIMER)", value, L"", color, back);
+    Tile(dc, t[5], L"대상 창 반응 (WM_TIMER)", value, L"", color, back);
     {
         // 타이머를 받을 때만 움직이는 점. 큐가 밀리면 WM_TIMER가 오지 않아 멈춘다.
         const CRect& r = t[5];

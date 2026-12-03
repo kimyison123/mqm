@@ -3,6 +3,7 @@
 
 #include "util.h"
 #include "../shared/mqm_shared.h"
+#include <deque>
 #include <map>
 
 namespace mqm {
@@ -38,7 +39,7 @@ struct Bucket {
     uint32_t gapUs;      // 펌프 밖에서 쓴 시간
     uint32_t dequeued;   // 꺼낸 메시지 수
     uint32_t posted;     // 추적된 post 수
-    int32_t  depth;      // 프로브로 잰 큐 깊이 (-1 = 표본 없음)
+    int32_t  depth;      // 이 구간의 큐 깊이 (-1 = 표본 없음)
 };
 
 struct Totals {
@@ -49,8 +50,9 @@ struct Totals {
     uint64_t overCount;
     uint32_t maxWaitMs;
     uint64_t maxDur;         // QPC 틱
-    int32_t  lastDepth;      // 마지막 프로브의 큐 깊이 (-1 = 없음)
+    int32_t  lastDepth;      // 가장 최근 시점의 큐 깊이 (-1 = 없음)
     int32_t  maxDepth;
+    uint64_t lastDepthQpc;   // lastDepth가 가리키는 시각
     uint64_t lastProbeDelay; // QPC 틱
     uint64_t firstQpc, lastQpc;
 };
@@ -84,6 +86,8 @@ public:
     void GetStats(std::vector<MsgStat>& out);
     void GetPostStats(std::vector<PostStat>& out);
     Totals GetTotals();
+    // 다른 방법으로 알아낸 큐 깊이를 기록한다 (예: 큐가 가득 차 프로브를 넣지 못했을 때).
+    void NoteDepth(uint64_t qpc, int32_t depth);
     // 마지막 n칸. firstIndex는 out[0]의 칸 번호 (시각 = firstIndex * 100ms)
     void GetSeries(size_t n, std::vector<Bucket>& out, uint64_t& firstIndex);
     // 필터에 맞는 최근 maxRows건 (시간순)
@@ -109,6 +113,7 @@ private:
     uint64_t BucketIndex(uint64_t qpc) const;
     void AddSpan(uint64_t startQpc, uint64_t dur, int field);
     void AddOne(const MqmRecord& r);
+    void SetDepth(uint64_t qpc, int32_t depth);
 
     CsLock   m_lock;
     int64_t  m_freq;
@@ -117,6 +122,8 @@ private:
     uint32_t m_thrWaitMs;
     double   m_thrDurMs;
     uint64_t m_thrDurTicks;
+
+    std::deque<uint64_t> m_dqTimes;  // 최근에 큐에서 꺼낸 posted 메시지의 시각 (큐 깊이 계산용)
 
     std::vector<MqmRecord> m_hist;
     size_t   m_histCap, m_histHead, m_histCount;

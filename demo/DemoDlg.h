@@ -1,4 +1,5 @@
-// DemoDlg.h - 데모 메인 창: 시나리오 조작, 메시지 처리기, 현황 갱신
+// DemoDlg.h - 조작판: 시나리오 시작/정지와 현황 표시.
+// 대상 창과 다른 스레드에서 돌기 때문에 대상 창의 큐가 밀려도 계속 반응한다.
 #pragma once
 
 #include "Demo.h"
@@ -9,25 +10,24 @@ class CDemoDlg : public CDialog
 public:
     CDemoDlg();
 
-    void RunScenario(LPCWSTR name);  // flood, burst, slow, sent, idle, mix
+    void OnTargetReady();            // 대상 창이 만들어진 뒤 한 번 부른다
+    void RunScenario(LPCWSTR name);  // flood, burst, slow, sent, idle, self, mix
 
 protected:
     virtual BOOL OnInitDialog();
     virtual void OnOK() {}       // Enter로 닫히지 않게 한다
-    virtual void OnCancel() {}   // ESC는 작업 스레드가 "모두 정지"로 처리한다
+    virtual void OnCancel();     // ESC = 모두 정지
     virtual void PostNcDestroy();
 
     afx_msg void OnClose();
     afx_msg void OnDestroy();
     afx_msg void OnTimer(UINT_PTR nIDEvent);
-    afx_msg LRESULT OnFlood(WPARAM wParam, LPARAM lParam);
-    afx_msg LRESULT OnSlow(WPARAM wParam, LPARAM lParam);
-    afx_msg LRESULT OnSent(WPARAM wParam, LPARAM lParam);
     afx_msg void OnFloodRun();
     afx_msg void OnBurstSend();
     afx_msg void OnSlowRun();
     afx_msg void OnSentRun();
     afx_msg void OnIdleRun();
+    afx_msg void OnSelfRun();
     afx_msg void OnStopAll();
     afx_msg void OnReset();
     DECLARE_MESSAGE_MAP()
@@ -36,24 +36,15 @@ private:
     void Toggle(Scenario sc);
     void ReadParams();
     int  ReadInt(UINT id, int lo, int hi);
-    void NoteLatency(LPARAM postedTick);
-    void MaybeRefresh();
     void RefreshUi();
-    void Log(const CString& text);
+    void Log(const CString& text, bool continued = false);
 
     CDashWnd m_dash;
     CListBox m_events;
     int   m_duration;
-
+    int   m_selfCount;
     DWORD m_lastRefresh;
-    DWORD m_lastBeat;
-    LONG  m_beat;
-
-    // 대기 시간 (UI 스레드에서만 다룬다)
-    DWORD m_latWindowMax;
-    bool  m_latWindowAny;
     DWORD m_latShown;
-    DWORD m_latMax;
 
     // 초당 건수
     DWORD  m_rateTick;

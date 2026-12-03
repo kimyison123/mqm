@@ -7,6 +7,20 @@ namespace mqm {
 namespace {
 const size_t kBucketCap = 36000;  // 100ms x 36000 = 1시간
 enum { F_BUSY = 0, F_SENT = 1, F_GAP = 2 };
+const uint32_t kTimeSlackMs = 16;       // MSG.time의 단위
+const size_t kDqTimesCap = 100000;      // 큐 한도(10,000)보다 넉넉하게
+
+// PostMessage로 큐에 들어가는 메시지인지. 입력, 타이머, 그리기는 큐에 쌓이지 않고 필요할 때 만들어지며
+// 순서도 posted 메시지 뒤로 밀리므로 깊이 계산에서 뺀다.
+bool IsQueuedPost(uint32_t msg)
+{
+    if (msg == WM_TIMER || msg == WM_PAINT || msg == 0x0118 /* WM_SYSTIMER */) return false;
+    if (msg >= WM_KEYFIRST && msg <= WM_KEYLAST) return false;
+    if (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST) return false;
+    if (msg >= 0x00A0 && msg <= 0x00AD) return false;  // WM_NCMOUSEMOVE ~ WM_NCXBUTTONDBLCLK
+    if (msg == 0x00FF /* WM_INPUT */ || (msg >= 0x0240 && msg <= 0x024F) /* 터치, 포인터 */) return false;
+    return true;
+}
 
 void ClearBucket(Bucket& b)
 {
@@ -39,6 +53,7 @@ void Analyzer::Reset(int64_t qpcFreq, uint64_t baseQpc, uint64_t baseWallFt, siz
     m_hist.resize(m_histCap);
     m_histHead = 0;
     m_histCount = 0;
+    m_dqTimes.clear();
     m_stats.clear();
     m_posts.clear();
     m_buckets.clear();
@@ -188,6 +203,20 @@ void Analyzer::AddOne(const MqmRecord& r)
                 b->dequeued++;
             }
             AddSpan(r.qpc, r.dur, F_BUSY);
+
+            // posted 큐는 들어온 순서대로 나간다. 그러므로 이 메시지가 기다리는 동안 꺼내진 메시지 수가
+            // 곧 이 메시지를 보낸 시점의 큐 깊이다. 모든 메시지가 프로브 역할을 하는 셈이라, 큐가 밀려
+            // 프로브가 돌아오지 못할 때도 깊이를 알 수 있다. MSG.time은 약 16ms 단위이므로 그만큼 빼서
+            // 실제보다 크게 나오지 않게 한다.
+            if (IsQueuedPost(r.message)) {
+                uint32_t wait = r.waitMs > kTimeSlackMs ? r.waitMs - kTimeSlackMs : 0;
+                uint64_t back = (uint64_t)wait * (uint64_t)m_freq / 1000;
+                uint64_t postQpc = r.qpc > back ? r.qpc - back : 0;
+                size_t ahead = (size_t)(m_dqTimes.end() - std::upper_bound(m_dqTimes.begin(), m_dqTimes.end(), postQpc));
+                SetDepth(postQpc, ahead > 0x7FFFFFFFu ? 0x7FFFFFFF : (int32_t)ahead);
+                m_dqTimes.push_back(r.qpc);
+                if (m_dqTimes.size() > kDqTimesCap) m_dqTimes.pop_front();
+            }
         } else if (r.type == MQM_REC_SENT) {
             m_tot.sentCount++;
             // 다른 메시지 처리 도중에 끼어든 것은 그 메시지의 처리 시간에 이미 들어 있다.
@@ -229,16 +258,31 @@ void Analyzer::AddOne(const MqmRecord& r)
     case MQM_REC_PROBE: {
         m_tot.probeCount++;
         int32_t depth = r.wParam > 0x7FFFFFFFull ? 0x7FFFFFFF : (int32_t)r.wParam;
-        m_tot.lastDepth = depth;
-        if (depth > m_tot.maxDepth) m_tot.maxDepth = depth;
         m_tot.lastProbeDelay = r.dur;
-        Bucket* b = BucketAt(BucketIndex(r.qpc));
-        if (b && depth > b->depth) b->depth = depth;
+        SetDepth(r.qpc, depth);
         break;
     }
     default:
         break;
     }
+}
+
+void Analyzer::SetDepth(uint64_t qpc, int32_t depth)
+{
+    if (depth > m_tot.maxDepth) m_tot.maxDepth = depth;
+    if (qpc >= m_tot.lastDepthQpc) {
+        m_tot.lastDepthQpc = qpc;
+        m_tot.lastDepth = depth;
+    }
+    if (qpc < m_baseQpc) return;  // 연결하기 전에 보낸 메시지
+    Bucket* b = BucketAt(BucketIndex(qpc));
+    if (b && depth > b->depth) b->depth = depth;
+}
+
+void Analyzer::NoteDepth(uint64_t qpc, int32_t depth)
+{
+    AutoLock lock(m_lock);
+    SetDepth(qpc, depth);
 }
 
 void Analyzer::Add(const MqmRecord* recs, size_t n, uint64_t lost)

@@ -27,7 +27,6 @@ public:
     void SetData(const DashData& d) { m_d = d; }
     void Push(const DashSample& s, int repeat);  // 표본 하나는 100ms
     void ClearHistory();
-    void RedrawNow();  // 큐가 밀려 WM_PAINT가 오지 않아도 바로 그린다
 
     static CString Comma(LONG64 v);
 

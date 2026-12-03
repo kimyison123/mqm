@@ -14,6 +14,7 @@ using System.Runtime.InteropServices;
 public static class Win {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool repaint);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
@@ -70,28 +71,42 @@ Write-Host ("화면 크기: {0}x{1}" -f [Win]::GetSystemMetrics(0), [Win]::GetSy
 
 # 데모: 폭주를 10초 동안 실행 (5초쯤부터 큐 한도에 닿아 PostMessage가 실패한다)
 $demo = Start-Process -FilePath "$Bin\mqmdemo64.exe" -ArgumentList "flood" -PassThru
-$demoWnd = Wait-Window $demo
+Wait-Window $demo | Out-Null
+$ctrlWnd = [IntPtr]::Zero; $targetWnd = [IntPtr]::Zero
+for ($i = 0; $i -lt 50 -and ($ctrlWnd -eq [IntPtr]::Zero -or $targetWnd -eq [IntPtr]::Zero); $i++) {
+    $ctrlWnd = [Win]::FindWindow("#32770", "mqm 데모 - 조작판")
+    $targetWnd = [Win]::FindWindow("MqmDemoTarget", $null)
+    Start-Sleep -Milliseconds 100
+}
+if ($targetWnd -eq [IntPtr]::Zero) { throw "데모의 대상 창을 찾지 못함" }
+
+# 조작판을 왼쪽 위에, 대상 창을 그 아래에 둔다.
 $r = New-Object Win+RECT
-[Win]::GetWindowRect($demoWnd, [ref]$r) | Out-Null
-$demoW = $r.R - $r.L; $demoH = $r.B - $r.T
-[Win]::MoveWindow($demoWnd, 0, 0, $demoW, $demoH, $true) | Out-Null
+[Win]::GetWindowRect($ctrlWnd, [ref]$r) | Out-Null
+$ctrlW = $r.R - $r.L; $ctrlH = $r.B - $r.T
+[Win]::MoveWindow($ctrlWnd, 0, 0, $ctrlW, $ctrlH, $true) | Out-Null
+[Win]::GetWindowRect($targetWnd, [ref]$r) | Out-Null
+[Win]::MoveWindow($targetWnd, 0, $ctrlH, $r.R - $r.L, $r.B - $r.T, $true) | Out-Null
+
 $pidOut = 0
-$tid = [Win]::GetWindowThreadProcessId($demoWnd, [ref]$pidOut)
-Write-Host "데모 pid $($demo.Id), tid $tid"
+$tid = [Win]::GetWindowThreadProcessId($targetWnd, [ref]$pidOut)
+Write-Host "데모 pid $($demo.Id), 대상 스레드 $tid"
 
 $mqm = Start-Process -FilePath "$Bin\mqm64.exe" -ArgumentList "/attach", $demo.Id, $tid -PassThru
 $mqmWnd = Wait-Window $mqm
 $screenW = [Win]::GetSystemMetrics(0); $screenH = [Win]::GetSystemMetrics(1)
-if ($screenW - $demoW -ge 900) { [Win]::MoveWindow($mqmWnd, $demoW, 0, $screenW - $demoW, $screenH - 60, $true) | Out-Null }
+if ($screenW - $ctrlW -ge 800) { [Win]::MoveWindow($mqmWnd, $ctrlW, 0, $screenW - $ctrlW, $screenH - 60, $true) | Out-Null }
 
 Start-Sleep -Seconds 7
 Save-Screen "1-flood-screen"
-Save-Window $demoWnd "1-flood-demo"
+Save-Window $ctrlWnd "1-flood-demo"
+Save-Window $targetWnd "1-flood-target"
 Save-Window $mqmWnd "1-flood-mqm"
 
 Start-Sleep -Seconds 6
 Save-Screen "2-drain-screen"
-Save-Window $demoWnd "2-drain-demo"
+Save-Window $ctrlWnd "2-drain-demo"
+Save-Window $targetWnd "2-drain-target"
 Save-Window $mqmWnd "2-drain-mqm"
 
 foreach ($p in $mqm, $demo) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
