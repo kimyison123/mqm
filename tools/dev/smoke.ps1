@@ -17,14 +17,20 @@ public static class SmokeWin {
 "@
 
 # 대상, 시나리오, 요약 줄에서 0보다 커야 하는 값 (정규식의 첫 번째 묶음)
+$sample = '스택 채집: 표본 ([\d,]+)개'
 $cases = @(
-    @{ exe = "testtarget"; scenario = "mix";      checks = @('Posted ([\d,]+),', 'Sent ([\d,]+),') },
-    @{ exe = "testtarget"; scenario = "sent";     checks = @('Sent ([\d,]+),') },
-    @{ exe = "testtarget"; scenario = "idle";     checks = @('펌프 밖 ([\d,]+),') },
-    @{ exe = "testtarget"; scenario = "overflow"; checks = @('Posted ([\d,]+),', '한도 초과 ([\d,]+)건\)') },
-    @{ exe = "mqmdemo";    scenario = "mix";      checks = @('Posted ([\d,]+),', 'Sent ([\d,]+),', 'Post 호출 ([\d,]+),') },
+    # 기본 설정: 부담 큰 훅(Sent, GETMESSAGE) 없이 측정한다. 300ms짜리 핸들러가 있으므로 스택이 채집되어야 한다.
+    @{ exe = "testtarget"; scenario = "mix";      extra = @();             checks = @('Posted ([\d,]+),', $sample) },
+    @{ exe = "testtarget"; scenario = "slow";     extra = @("--sysloops"); checks = @('Posted ([\d,]+),', $sample) },
+    @{ exe = "testtarget"; scenario = "sent";     extra = @("--sent");     checks = @('Sent ([\d,]+),') },
+    # Sent 훅 없이도 다른 스레드가 보낸 메시지 처리(200ms)가 "펌프 안 지연"으로 잡히고 스택이 채집되어야 한다.
+    @{ exe = "testtarget"; scenario = "sentslow"; extra = @();             checks = @('펌프 호출 안에서 지연\)\s+([\d,]+)', $sample) },
+    @{ exe = "testtarget"; scenario = "idle";     extra = @();             checks = @('펌프 밖 ([\d,]+),', $sample) },
+    @{ exe = "testtarget"; scenario = "overflow"; extra = @();             checks = @('Posted ([\d,]+),', '한도 초과 ([\d,]+)건\)') },
+    @{ exe = "mqmdemo";    scenario = "mix";      extra = @("--sent");     checks = @('Posted ([\d,]+),', 'Sent ([\d,]+),', 'Post 호출 ([\d,]+),') },
+    @{ exe = "mqmdemo";    scenario = "slow";     extra = @();             checks = @('Posted ([\d,]+),', $sample) },
     # UI 스레드가 처리기 안에서 다시 post한다. 호출 스택이 깊어서 스택 기록을 확인하기 좋다.
-    @{ exe = "mqmdemo";    scenario = "self";     checks = @('Posted ([\d,]+),', 'Post 호출 ([\d,]+),') }
+    @{ exe = "mqmdemo";    scenario = "self";     extra = @();             checks = @('Posted ([\d,]+),', 'Post 호출 ([\d,]+),') }
 )
 
 foreach ($bits in 64, 32) {
@@ -50,6 +56,7 @@ foreach ($bits in 64, 32) {
             Write-Host "대상 창 스레드: $tid (데모 실행 중: $(-not $target.HasExited))"
             $attachArgs += $tid
         }
+        $attachArgs += $case.extra
         $out = & "$Bin\mqmcli$bits.exe" @attachArgs --sec 5 --post --nocapture 2>&1 | Out-String
         $code = $LASTEXITCODE
         Write-Host $out

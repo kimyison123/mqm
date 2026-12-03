@@ -27,10 +27,14 @@
 #define IDC_LIST_LOG            2005
 #define IDC_LIST_POST           2006
 #define IDC_LIST_QUEUE          2007
+#define IDC_LIST_HOT            2008
 #define IDC_SRC_FRAMES          2101
 #define IDC_SRC_INFO            2102
 #define IDC_SRC_BROWSE          2103
 #define IDC_SRC_CODE            2104
+#define IDC_SRC_PREV            2105
+#define IDC_SRC_NEXT            2106
+#define IDC_SRC_VIEWINFO        2107
 
 // 명령
 #define ID_FILE_ATTACH          32771
@@ -56,3 +60,5 @@
 #define ID_OPT_POSTTRACE        32801
 #define ID_OPT_AUTOCAPTURE      32802
 #define ID_OPT_SETTINGS         32803
+#define ID_OPT_SYSLOOPS         32804
+#define ID_OPT_SAMPLE           32805

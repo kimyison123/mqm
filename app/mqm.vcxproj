@@ -108,6 +108,7 @@
     <ClCompile Include="..\core\msgnames.cpp" />
     <ClCompile Include="..\core\session.cpp" />
     <ClCompile Include="..\core\source.cpp" />
+    <ClCompile Include="..\core\hotspots.cpp" />
     <ClCompile Include="..\core\symbols.cpp" />
     <ClCompile Include="..\core\targets.cpp" />
     <ClCompile Include="..\core\util.cpp" />
@@ -127,6 +128,7 @@
     <ClInclude Include="..\core\msgnames.h" />
     <ClInclude Include="..\core\session.h" />
     <ClInclude Include="..\core\source.h" />
+    <ClInclude Include="..\core\hotspots.h" />
     <ClInclude Include="..\core\symbols.h" />
     <ClInclude Include="..\core\targets.h" />
     <ClInclude Include="..\core\util.h" />

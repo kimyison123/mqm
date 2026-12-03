@@ -7,10 +7,11 @@ $ErrorActionPreference = "Stop"
 $Bin = (Resolve-Path $Bin).Path
 
 $modes = @(
-    @{ name = "붙이지 않음";              args = $null },
-    @{ name = "기본 (Sent 추적 켬)";      args = @() },
-    @{ name = "Sent 추적 끔";             args = @("--nosent") },
-    @{ name = "송신자 추적 켬";           args = @("--post") }
+    @{ name = "붙이지 않음";                 args = $null },
+    @{ name = "기본";                        args = @() },
+    @{ name = "송신자 추적 켬";              args = @("--post") },
+    @{ name = "시스템 루프 기록 (GETMESSAGE 훅)"; args = @("--sysloops") },
+    @{ name = "Sent 하나씩 측정 (CALLWNDPROC 훅)"; args = @("--sent") }
 )
 
 function Median($values) {
@@ -24,7 +25,7 @@ foreach ($bits in 64, 32) {
     if (-not (Test-Path $exe)) { continue }
     Write-Host ""
     Write-Host "===== ${bits}비트: 1건당 시간 (ns, 중앙값) ====="
-    Write-Host ("{0,-24} {1,12} {2,14} {3,18}" -f "방식", "PostMessage", "꺼내서 처리", "SendMessage(같은 스레드)")
+    Write-Host ("{0,-34} {1,12} {2,14} {3,18}" -f "방식", "PostMessage", "꺼내서 처리", "SendMessage(같은 스레드)")
     $base = $null
     foreach ($mode in $modes) {
         $file = Join-Path $env:TEMP "mqm_bench_$bits.txt"
@@ -50,7 +51,7 @@ foreach ($bits in 64, 32) {
         }
         $row = @{ post = (Median $post); pump = (Median $pump); send = (Median $send) }
         if ($null -eq $base) { $base = $row }
-        Write-Host ("{0,-24} {1,12} {2,14} {3,18}   (+{4} / +{5} / +{6}, 표본 {7})" -f $mode.name, $row.post, $row.pump, $row.send,
+        Write-Host ("{0,-34} {1,12} {2,14} {3,18}   (+{4} / +{5} / +{6}, 표본 {7})" -f $mode.name, $row.post, $row.pump, $row.send,
             ($row.post - $base.post), ($row.pump - $base.pump), ($row.send - $base.send), $post.Count)
     }
 }

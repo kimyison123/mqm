@@ -6,6 +6,7 @@
 #include "symbols.h"
 #include "logfile.h"
 #include <set>
+#include <deque>
 
 namespace mqm {
 
@@ -19,12 +20,13 @@ struct MonitorConfig {
     bool     autoCapture;      // 임계 초과 시 전후 구간을 파일로 저장
     int      preSec, postSec;
     int      maxCaptures;      // 한 세션에서 저장할 최대 파일 수
+    bool     sampleStacks;     // 오래 걸리는 처리 도중에 호출 스택을 채집한다
     size_t   historyCap;       // 메모리에 유지할 레코드 수
     std::wstring captureDir;   // 비어 있으면 exe 폴더 아래 captures
 
     MonitorConfig()
         : probeIntervalMs(200), thrWaitMs(200), thrDurMs(50.0), autoCapture(true), preSec(5), postSec(3),
-          maxCaptures(50), historyCap(1000000) {}
+          maxCaptures(50), sampleStacks(true), historyCap(1000000) {}
 };
 
 struct LiveStatus {
@@ -45,6 +47,10 @@ struct LiveStatus {
     uint32_t hookMask;
     int      captureCount;
     bool     capturePending;
+    bool     getMsgHook;            // WH_GETMESSAGE 훅이 걸려 있다 (부담이 큰 방식)
+    uint64_t sampleCount;           // 채집한 스택 표본 수
+    uint32_t sampleMaxStopUs;       // 채집하느라 대상 스레드를 멈춘 시간의 최댓값 / 합계
+    uint64_t sampleSumStopUs;
 };
 
 class Monitor {
@@ -81,6 +87,8 @@ public:
 private:
     static DWORD WINAPI ThreadEntry(LPVOID p);
     void ThreadLoop();
+    static DWORD WINAPI SampleEntry(LPVOID p);
+    void SampleLoop();
     void FillLog(LogData& d, std::vector<MqmRecord>& recs);
     void WarmSymbols(const std::vector<MqmRecord>& batch);
     std::wstring CaptureDir();
@@ -92,17 +100,23 @@ private:
     CsLock         m_lock;  // m_cfg(스레드에서 읽는 값), m_captures, 상태 값 보호
 
     HANDLE m_hThread, m_hStop;
+    HANDLE m_hSampler, m_hTargetThread;
     volatile bool m_running, m_offline, m_paused, m_targetExited;
     DWORD  m_pid, m_tid;
     int    m_bits;
     std::wstring m_exe;
 
-    // 읽기 스레드 상태
-    bool     m_probePending;
-    LONG     m_probeId;
-    uint64_t m_probePostQpc;
-    int64_t  m_probePostCount;
+    // 큐에 들어가 아직 돌아오지 않은 프로브 (오래된 것부터). m_lock으로 보호한다.
+    struct ProbeOut {
+        LONG     id;
+        uint64_t postQpc;
+        int64_t  postCount;
+    };
+    std::deque<ProbeOut> m_probes;
     bool     m_queueFull;
+    // 스택 채집 (채집 스레드가 쓰고 상태 표시가 읽는다)
+    volatile LONG64 m_sampleCount, m_sampleSumStopUs;
+    volatile LONG   m_sampleMaxStopUs;
     bool     m_capPending;
     uint64_t m_capQpc;
     uint64_t m_capCooldownUntil;

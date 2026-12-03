@@ -9,6 +9,7 @@ const size_t kBucketCap = 36000;  // 100ms x 36000 = 1시간
 enum { F_BUSY = 0, F_SENT = 1, F_GAP = 2 };
 const uint32_t kTimeSlackMs = 16;       // MSG.time의 단위
 const size_t kDqTimesCap = 100000;      // 큐 한도(10,000)보다 넉넉하게
+const size_t kSampleCap = 50000;        // 메모리에 유지할 스택 표본 수
 
 // PostMessage로 큐에 들어가는 메시지인지. 입력, 타이머, 그리기는 큐에 쌓이지 않고 필요할 때 만들어지며
 // 순서도 posted 메시지 뒤로 밀리므로 깊이 계산에서 뺀다.
@@ -31,7 +32,7 @@ void ClearBucket(Bucket& b)
 
 Analyzer::Analyzer()
     : m_freq(1), m_baseQpc(0), m_baseWall(0), m_thrWaitMs(200), m_thrDurMs(50), m_thrDurTicks(0),
-      m_liveStartQpc(0), m_histCap(0), m_histHead(0), m_histCount(0), m_bucketFirst(0), m_bucketLast(0), m_bucketAny(false),
+      m_liveStartQpc(0), m_sampleSeq(0), m_sampleClearSeq(0), m_pendTotal(0), m_histCap(0), m_histHead(0), m_histCount(0), m_bucketFirst(0), m_bucketLast(0), m_bucketAny(false),
       m_trigPending(false), m_trigQpc(0)
 {
     memset(&m_tot, 0, sizeof(m_tot));
@@ -57,6 +58,10 @@ void Analyzer::Reset(int64_t qpcFreq, uint64_t baseQpc, uint64_t baseWallFt, siz
     m_liveBal.clear();
     m_liveStartQpc = 0;
     m_stacks.clear();
+    m_samples.clear();
+    m_sampleSeq = 0;
+    m_sampleClearSeq = 0;
+    m_pendTotal = 0;
     m_stats.clear();
     m_posts.clear();
     m_buckets.clear();
@@ -77,6 +82,7 @@ void Analyzer::ClearStats()
     AutoLock lk(m_lock);
     m_stats.clear();
     m_posts.clear();
+    m_sampleClearSeq = m_sampleSeq;
     uint64_t lost = m_tot.lost;
     memset(&m_tot, 0, sizeof(m_tot));
     m_tot.lost = lost;
@@ -166,6 +172,28 @@ bool Analyzer::IsOver(const MqmRecord& r) const
 
 void Analyzer::AddOne(const MqmRecord& r)
 {
+    if (r.type == MQM_REC_SAMPLE) {
+        // 기록 파일에서 읽은 스택 표본. 조각을 모아 하나로 되돌린다. 히스토리와 통계에는 넣지 않는다.
+        if (r.depth == 0) {
+            m_pendSample = StackSample();
+            m_pendSample.qpc = r.qpc;
+            m_pendSample.startQpc = r.dur;
+            m_pendTotal = r.flags > MQM_SAMPLE_MAX_FRAMES ? MQM_SAMPLE_MAX_FRAMES : r.flags;
+        } else if (m_pendTotal == 0 || r.qpc != m_pendSample.qpc ||
+                   (size_t)r.depth * MQM_STACK_PER_REC != m_pendSample.frames.size()) {
+            m_pendTotal = 0;  // 짝이 맞지 않는 조각
+            return;
+        }
+        uint64_t f[MQM_STACK_PER_REC];
+        MqmStackGet(&r, f);
+        for (int k = 0; k < MQM_STACK_PER_REC && m_pendSample.frames.size() < m_pendTotal; k++)
+            m_pendSample.frames.push_back(f[k]);
+        if (m_pendTotal != 0 && m_pendSample.frames.size() >= m_pendTotal) {
+            PushSample(m_pendSample);
+            m_pendTotal = 0;
+        }
+        return;
+    }
     if (r.type == MQM_REC_STACK) {
         // 호출 스택의 뒷부분. 통계나 로그에는 넣지 않고 따로 보관한다.
         if (r.depth < MQM_STACK_MAX_RECS) {
@@ -188,10 +216,10 @@ void Analyzer::AddOne(const MqmRecord& r)
     case MQM_REC_MSG:
     case MQM_REC_SENT:
     case MQM_REC_GAP: {
-        uint64_t key = ((uint64_t)r.type << 32) | (r.type == MQM_REC_GAP ? 0u : r.message);
+        uint64_t key = ((uint64_t)r.type << 32) | r.message;  // GAP의 message는 펌프 밖/안 구분이다
         MsgStat& st = m_stats[key];
         if (st.count == 0) {
-            st.message = (r.type == MQM_REC_GAP) ? 0 : r.message;
+            st.message = r.message;
             st.type = r.type;
         }
         st.count++;
@@ -395,6 +423,105 @@ void Analyzer::GetStackRecords(uint64_t qpc, std::vector<MqmRecord>& out)
             r.dur = it->first;
             r.depth = (uint16_t)(base / MQM_STACK_PER_REC);
             MqmStackPut(&r, &v[base]);
+            out.push_back(r);
+        }
+    }
+}
+
+// 잠금을 잡은 상태에서 호출한다.
+void Analyzer::PushSample(const StackSample& s)
+{
+    m_samples.push_back(s);
+    m_samples.back().seq = ++m_sampleSeq;
+    if (m_samples.size() > kSampleCap) m_samples.pop_front();
+}
+
+size_t Analyzer::SampleLower(uint64_t qpc) const
+{
+    size_t lo = 0, hi = m_samples.size();
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (m_samples[mid].qpc < qpc) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
+}
+
+void Analyzer::AddSample(uint64_t qpc, uint64_t startQpc, const std::vector<uint64_t>& frames)
+{
+    if (frames.empty()) return;
+    AutoLock lk(m_lock);
+    StackSample s;
+    s.qpc = qpc;
+    s.startQpc = startQpc;
+    s.frames = frames;
+    PushSample(s);
+}
+
+uint64_t Analyzer::SampleSeq()
+{
+    AutoLock lk(m_lock);
+    return m_sampleSeq;
+}
+
+uint64_t Analyzer::SampleClearSeq()
+{
+    AutoLock lk(m_lock);
+    return m_sampleClearSeq;
+}
+
+void Analyzer::GetSamplesAfter(uint64_t afterSeq, std::vector<StackSample>& out)
+{
+    AutoLock lk(m_lock);
+    out.clear();
+    if (m_samples.empty() || afterSeq >= m_sampleSeq) return;
+    uint64_t first = m_samples.front().seq;
+    size_t i = afterSeq + 1 > first ? (size_t)(afterSeq + 1 - first) : 0;
+    for (; i < m_samples.size(); i++) out.push_back(m_samples[i]);
+}
+
+void Analyzer::GetSamplesIn(uint64_t qpcFrom, uint64_t qpcTo, std::vector<StackSample>& out)
+{
+    AutoLock lk(m_lock);
+    out.clear();
+    for (size_t i = SampleLower(qpcFrom); i < m_samples.size() && m_samples[i].qpc <= qpcTo; i++)
+        out.push_back(m_samples[i]);
+}
+
+size_t Analyzer::CountSamplesIn(uint64_t qpcFrom, uint64_t qpcTo)
+{
+    AutoLock lk(m_lock);
+    if (m_samples.empty() || qpcTo < qpcFrom) return 0;
+    size_t a = SampleLower(qpcFrom), b = SampleLower(qpcTo + 1);
+    return b > a ? b - a : 0;
+}
+
+bool Analyzer::GetSample(uint64_t seq, StackSample& out)
+{
+    AutoLock lk(m_lock);
+    if (m_samples.empty() || seq < m_samples.front().seq || seq > m_sampleSeq) return false;
+    out = m_samples[(size_t)(seq - m_samples.front().seq)];
+    return true;
+}
+
+void Analyzer::GetSampleRecords(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MqmRecord>& out)
+{
+    AutoLock lk(m_lock);
+    for (size_t i = SampleLower(qpcFrom); i < m_samples.size() && m_samples[i].qpc <= qpcTo; i++) {
+        const StackSample& s = m_samples[i];
+        size_t total = s.frames.size();
+        if (total > MQM_SAMPLE_MAX_FRAMES) total = MQM_SAMPLE_MAX_FRAMES;
+        for (size_t base = 0; base < total; base += MQM_STACK_PER_REC) {
+            uint64_t f[MQM_STACK_PER_REC];
+            for (size_t k = 0; k < MQM_STACK_PER_REC; k++) f[k] = base + k < total ? s.frames[base + k] : 0;
+            MqmRecord r;
+            memset(&r, 0, sizeof(r));
+            r.type = MQM_REC_SAMPLE;
+            r.qpc = s.qpc;
+            r.dur = s.startQpc;
+            r.depth = (uint16_t)(base / MQM_STACK_PER_REC);
+            r.flags = (uint32_t)total;
+            MqmStackPut(&r, f);
             out.push_back(r);
         }
     }

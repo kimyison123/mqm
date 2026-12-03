@@ -25,17 +25,28 @@ BEGIN_MESSAGE_MAP(CSourceWnd, CWnd)
     ON_WM_CLOSE()
     ON_WM_GETMINMAXINFO()
     ON_BN_CLICKED(IDC_SRC_BROWSE, &CSourceWnd::OnBrowse)
+    ON_BN_CLICKED(IDC_SRC_PREV, &CSourceWnd::OnPrev)
+    ON_BN_CLICKED(IDC_SRC_NEXT, &CSourceWnd::OnNext)
     ON_NOTIFY(LVN_ITEMCHANGED, IDC_SRC_FRAMES, &CSourceWnd::OnFrameChanged)
     ON_NOTIFY(NM_CUSTOMDRAW, IDC_SRC_FRAMES, &CSourceWnd::OnCustomDrawFrames)
     ON_NOTIFY(LVN_GETDISPINFO, IDC_SRC_CODE, &CSourceWnd::OnGetDispInfoCode)
     ON_NOTIFY(NM_CUSTOMDRAW, IDC_SRC_CODE, &CSourceWnd::OnCustomDrawCode)
 END_MESSAGE_MAP()
 
-CSourceWnd::CSourceWnd() : m_cur(0), m_filling(false), m_dpi(96), m_charW(8)
+CSourceWnd::CSourceWnd()
+    : m_sym(NULL), m_view(0), m_pickLine(0), m_cur(0), m_filling(false), m_dpi(96), m_charW(8)
 {
 }
 
 void CSourceWnd::ShowCall(SymbolResolver* sym, const std::vector<uint64_t>& stack, const std::wstring& title)
+{
+    std::vector<StackView> views(1);
+    views[0].stack = stack;
+    ShowStacks(sym, views, title, L"호출 스택 (맨 위가 PostMessage를 부른 곳)", L"", 0);
+}
+
+void CSourceWnd::ShowStacks(SymbolResolver* sym, const std::vector<StackView>& views, const std::wstring& title,
+                            const std::wstring& topLabel, const std::wstring& pickFile, uint32_t pickLine)
 {
     if (!GetSafeHwnd()) {
         WNDCLASS wc;
@@ -58,30 +69,59 @@ void CSourceWnd::ShowCall(SymbolResolver* sym, const std::vector<uint64_t>& stac
             return;
     }
     SetWindowText(title.c_str());
+    m_sym = sym;
+    m_views = views;
+    m_pickFile = pickFile;
+    m_pickLine = pickLine;
 
-    // 호출 스택을 만든다. 인라인된 함수는 안쪽부터 한 줄씩 펼친다.
+    LVCOLUMN col;
+    ZeroMemory(&col, sizeof(col));
+    col.mask = LVCF_TEXT;
+    col.pszText = const_cast<LPWSTR>(topLabel.c_str());
+    m_frames.SetColumn(1, &col);
+
+    // 넘겨 볼 것이 있을 때만 이전/다음 줄을 보여 준다.
+    bool nav = m_views.size() > 1 || (!m_views.empty() && !m_views[0].caption.empty());
+    m_prev.ShowWindow(nav ? SW_SHOW : SW_HIDE);
+    m_next.ShowWindow(nav ? SW_SHOW : SW_HIDE);
+    m_viewInfo.ShowWindow(nav ? SW_SHOW : SW_HIDE);
+    Layout();
+
+    // 줄 위치를 맞추려면 창 크기가 정해져 있어야 하므로 먼저 보여 준다.
+    ShowWindow(IsIconic() ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow();
+    ShowView(0);
+}
+
+void CSourceWnd::ShowView(size_t index)
+{
+    m_view = index;
     m_stack.clear();
-    for (size_t i = 0; i < stack.size(); i++) {
-        if (stack[i] == 0 || sym->IsHookFrame(stack[i])) continue;  // mqm 자신의 훅 프레임은 뺀다
-        SourceChain chain;
-        if (sym->GetSource(stack[i], chain)) {
-            for (size_t k = 0; k < chain.size(); k++) {
+    if (m_sym && index < m_views.size()) {
+        // 호출 스택을 만든다. 인라인된 함수는 안쪽부터 한 줄씩 펼친다.
+        const std::vector<uint64_t>& stack = m_views[index].stack;
+        for (size_t i = 0; i < stack.size(); i++) {
+            if (stack[i] == 0 || m_sym->IsHookFrame(stack[i])) continue;  // mqm 자신의 훅 프레임은 뺀다
+            SourceChain chain;
+            if (m_sym->GetSource(stack[i], chain)) {
+                for (size_t k = 0; k < chain.size(); k++) {
+                    Frame f;
+                    f.text = chain[k].text.empty() ? m_sym->Resolve(stack[i]) : chain[k].text;
+                    f.loc = chain[k];
+                    m_stack.push_back(f);
+                }
+            } else {
                 Frame f;
-                f.text = chain[k].text.empty() ? sym->Resolve(stack[i]) : chain[k].text;
-                f.loc = chain[k];
+                f.text = m_sym->Resolve(stack[i]);
                 m_stack.push_back(f);
             }
-        } else {
-            Frame f;
-            f.text = sym->Resolve(stack[i]);
-            m_stack.push_back(f);
         }
     }
 
-    // 목록을 채우고, 소스를 아는 가장 안쪽 줄을 고른다. 맨 위 줄이 PostMessage를 부른 곳이다.
+    // 목록을 채우고 줄 하나를 고른다: 지정한 줄이 있으면 그 줄, 없으면 소스를 아는 가장 안쪽 줄.
     m_filling = true;
     m_frames.DeleteAllItems();
-    int pick = -1;
+    int pick = -1, wanted = -1;
     for (size_t i = 0; i < m_stack.size(); i++) {
         const Frame& f = m_stack[i];
         // "모듈!함수+오프셋 (파일:줄)"에서 이름만 떼어 낸다. 파일과 줄은 따로 칸이 있다.
@@ -101,15 +141,37 @@ void CSourceWnd::ShowCall(SymbolResolver* sym, const std::vector<uint64_t>& stac
             m_frames.SetItemText((int)i, 3, Fmt(L"%u", (unsigned)f.loc.line).c_str());
         }
         if (pick < 0 && !f.loc.file.empty()) pick = (int)i;
+        if (wanted < 0 && m_pickLine != 0 && f.loc.line == m_pickLine && f.loc.file == m_pickFile) wanted = (int)i;
     }
+    if (wanted >= 0) pick = wanted;
     if (pick < 0 && !m_stack.empty()) pick = 0;
-    if (pick >= 0) m_frames.SetItemState(pick, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    if (pick >= 0) {
+        m_frames.SetItemState(pick, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        m_frames.EnsureVisible(pick, FALSE);
+    }
     m_filling = false;
 
-    // 줄 위치를 맞추려면 창 크기가 정해져 있어야 하므로 먼저 보여 준다.
-    ShowWindow(IsIconic() ? SW_RESTORE : SW_SHOW);
-    SetForegroundWindow();
+    if (m_viewInfo.GetSafeHwnd()) {
+        std::wstring info;
+        if (index < m_views.size()) {
+            info = m_views.size() > 1 ? Fmt(L"%u / %u   ", (unsigned)(index + 1), (unsigned)m_views.size()) : std::wstring();
+            info += m_views[index].caption;
+        }
+        m_viewInfo.SetWindowText(info.c_str());
+        m_prev.EnableWindow(index > 0);
+        m_next.EnableWindow(index + 1 < m_views.size());
+    }
     ShowFrame(pick);
+}
+
+void CSourceWnd::OnPrev()
+{
+    if (m_view > 0) ShowView(m_view - 1);
+}
+
+void CSourceWnd::OnNext()
+{
+    if (m_view + 1 < m_views.size()) ShowView(m_view + 1);
 }
 
 BOOL CSourceWnd::PreTranslateMessage(MSG* pMsg)
@@ -149,6 +211,13 @@ int CSourceWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
 
     CRect r(0, 0, 10, 10);
     DWORD ex = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER;
+    if (!m_prev.Create(L"< 이전", WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON, r, this, IDC_SRC_PREV) ||
+        !m_next.Create(L"다음 >", WS_CHILD | WS_TABSTOP | BS_PUSHBUTTON, r, this, IDC_SRC_NEXT) ||
+        !m_viewInfo.Create(L"", WS_CHILD | SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, r, this, IDC_SRC_VIEWINFO))
+        return -1;
+    m_prev.SetFont(&m_font);
+    m_next.SetFont(&m_font);
+    m_viewInfo.SetFont(&m_font);
     if (!m_frames.Create(WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
                          r, this, IDC_SRC_FRAMES))
         return -1;
@@ -201,12 +270,22 @@ void CSourceWnd::Layout()
     if (!m_code.GetSafeHwnd()) return;
     CRect rc;
     GetClientRect(&rc);
-    int m = Dpi(8), framesH = Dpi(176), rowH = Dpi(26), buttonW = Dpi(140);
+    int m = Dpi(8), framesH = Dpi(176), rowH = Dpi(26), buttonW = Dpi(140), navW = Dpi(70);
     int w = rc.Width() - 2 * m;
     if (w < 10) w = 10;
-    m_frames.MoveWindow(m, m, w, framesH);
+    int top = m;
+    if (m_prev.GetSafeHwnd() && (m_prev.GetStyle() & WS_VISIBLE)) {
+        // 스택 여러 개를 넘겨 보는 줄
+        m_prev.MoveWindow(m, top, navW, rowH);
+        m_next.MoveWindow(m + navW + Dpi(4), top, navW, rowH);
+        int x = m + 2 * navW + Dpi(14);
+        m_viewInfo.MoveWindow(x, top + Dpi(5), Larger(10, rc.right - m - x), rowH - Dpi(6));
+        top += rowH + Dpi(6);
+        framesH = Dpi(196);
+    }
+    m_frames.MoveWindow(m, top, w, framesH);
     m_frames.SetColumnWidth(1, Larger(Dpi(200), w - Dpi(30) - Dpi(200) - Dpi(60) - Dpi(8) - ::GetSystemMetrics(SM_CXVSCROLL)));
-    int y = m + framesH + Dpi(6);
+    int y = top + framesH + Dpi(6);
     m_info.MoveWindow(m, y + Dpi(5), Larger(10, w - buttonW - m), rowH - Dpi(6));
     m_browse.MoveWindow(rc.right - m - buttonW, y, buttonW, rowH);
     y += rowH + Dpi(6);

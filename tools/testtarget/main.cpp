@@ -4,6 +4,7 @@
 //     flood    : 워커 스레드가 WM_APP+1을 몰아서 post (건당 처리는 짧음)
 //     slow     : WM_APP+2를 500ms마다 post, 핸들러가 300ms 걸림
 //     sent     : 워커 스레드가 SendMessage(WM_APP+3), 핸들러가 30ms 걸림
+//     sentslow : 같은 일을 하되 핸들러가 200ms 걸림
 //     idle     : 메시지와 무관하게 펌프 밖에서 시간을 씀 (PeekMessage 루프 사이 150ms)
 //     overflow : 큐 한도(10,000)를 넘겨 post
 //     bench    : 메시지 1건당 비용을 잰다 (mqm을 붙였을 때의 부담 측정용). 세 번째 인자 = 결과 파일
@@ -28,6 +29,7 @@ static HWND g_hwnd;
 static volatile LONG g_flood, g_slow, g_sent, g_idle, g_quit;
 static volatile LONG g_nFlood, g_nSlow, g_nSent, g_nOverflow, g_nPostFail;
 static LARGE_INTEGER g_freq;
+static double g_sentMs = 30.0;
 
 static void Spin(double ms)  // CPU를 쓰면서 지정한 시간만큼 머문다
 {
@@ -155,7 +157,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         InterlockedIncrement(&g_nSlow);
         return 0;
     case WM_SENT:
-        Spin(30.0);
+        Spin(g_sentMs);
         InterlockedIncrement(&g_nSent);
         return 0;
     case WM_OVERFLOW:
@@ -239,6 +241,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
     if (!lstrcmpiW(scenario, L"flood") || !lstrcmpiW(scenario, L"mix")) g_flood = 1;
     if (!lstrcmpiW(scenario, L"slow") || !lstrcmpiW(scenario, L"mix")) g_slow = 1;
     if (!lstrcmpiW(scenario, L"sent") || !lstrcmpiW(scenario, L"mix")) g_sent = 1;
+    if (!lstrcmpiW(scenario, L"sentslow")) {
+        g_sent = 1;
+        g_sentMs = 200.0;
+    }
     if (!lstrcmpiW(scenario, L"idle")) g_idle = 1;
     bool overflow = !lstrcmpiW(scenario, L"overflow");
     if (seconds > 0) CloseHandle(CreateThread(NULL, 0, ExitThread_, (LPVOID)(UINT_PTR)seconds, 0, NULL));

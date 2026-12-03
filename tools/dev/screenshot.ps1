@@ -132,4 +132,36 @@ if ($srcWnd -ne [IntPtr]::Zero) { Save-Window $srcWnd "3-source-window" } else {
 Save-Window $mqmWnd "3-source-mqm"
 
 foreach ($p in $mqm, $demo) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
+
+# 두 번째: 느린 핸들러 시나리오. 지연 지점 탭과, 첫 행을 더블클릭해 뜨는 호출 스택 창을 캡처한다.
+Start-Sleep -Seconds 1
+$demo = Start-Process -FilePath "$Bin\mqmdemo64.exe" -ArgumentList "slow" -PassThru
+Wait-Window $demo | Out-Null
+$targetWnd = [IntPtr]::Zero
+for ($i = 0; $i -lt 50 -and $targetWnd -eq [IntPtr]::Zero; $i++) {
+    $targetWnd = [Win]::FindWindow("MqmDemoTarget", [NullString]::Value)
+    Start-Sleep -Milliseconds 100
+}
+if ($targetWnd -eq [IntPtr]::Zero) { throw "데모의 대상 창을 찾지 못함 (slow)" }
+$tid = [Win]::GetWindowThreadProcessId($targetWnd, [ref]$pidOut)
+$mqm = Start-Process -FilePath "$Bin\mqm64.exe" -ArgumentList "/attach", $demo.Id, $tid, "/tab", "4" -PassThru
+$mqmWnd = Wait-Window $mqm
+if ($screenW - $ctrlW -ge 800) { [Win]::MoveWindow($mqmWnd, $ctrlW, 0, $screenW - $ctrlW, $screenH - 60, $true) | Out-Null }
+Start-Sleep -Seconds 7
+Save-Window $mqmWnd "4-hot-mqm"
+$list = [Win]::GetDlgItem($mqmWnd, 2008)
+[Win]::PostMessage($list, 0x0203, [IntPtr]1, $pos) | Out-Null            # WM_LBUTTONDBLCLK
+[Win]::PostMessage($list, 0x0202, [IntPtr]::Zero, $pos) | Out-Null       # WM_LBUTTONUP
+Start-Sleep -Seconds 3
+Save-Screen "4-hot-screen"
+$srcWnd = [Win]::FindWindow("MqmSourceWnd", [NullString]::Value)
+if ($srcWnd -ne [IntPtr]::Zero) { Save-Window $srcWnd "4-hot-window" } else { Write-Host "호출 스택 창을 찾지 못함" }
+
+# 메시지 로그 탭: 느린 처리 행에 [스택 N개]가 보이는지
+$tab = [Win]::GetDlgItem($mqmWnd, 2003)
+[Win]::SendMessage($tab, 0x1330, [IntPtr]2, [IntPtr]::Zero) | Out-Null
+Start-Sleep -Seconds 2
+Save-Window $mqmWnd "5-log-mqm"
+
+foreach ($p in $mqm, $demo) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
 Get-ChildItem $Out | Select-Object Name, Length

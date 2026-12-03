@@ -2,9 +2,12 @@
 //
 // 로드 경로: 모니터 exe가 대상 UI 스레드에 WH_GETMESSAGE 훅을 걸면 시스템이 이 DLL을 대상에 올린다.
 // 측정 방식:
-//   - WH_GETMESSAGE 훅(PM_REMOVE)        : 메시지를 꺼낸 시점. 대기 시간 = 현재 틱 - MSG.time
-//   - GetMessage/PeekMessage 인라인 후킹 : 펌프가 다음 메시지를 요청한 시점. 여기서 직전 메시지의 처리 시간을 닫는다.
-//   - WH_CALLWNDPROC / WH_CALLWNDPROCRET  : 다른 스레드가 SendMessage로 보낸 메시지의 처리 시간
+//   - GetMessage/PeekMessage 인라인 후킹 : 펌프가 다음 메시지를 요청한 시점(직전 메시지의 처리가 끝남)과
+//                                          메시지를 꺼낸 시점. 대기 시간 = 현재 틱 - MSG.time
+//   - WH_GETMESSAGE 훅                    : DLL을 대상에 올리는 용도. 연결된 뒤에는 모니터가 걷어 낸다
+//                                          (메시지마다 커널을 거쳐 불리므로 부담이 크다). 인라인 후킹에 실패했거나
+//                                          시스템 내부 루프까지 추적하는 옵션을 켰을 때만 남겨 두고 꺼낸 시점을 받는다.
+//   - WH_CALLWNDPROC / WH_CALLWNDPROCRET  : 다른 스레드가 SendMessage로 보낸 메시지의 처리 시간 (옵션, 부담 큼)
 //   - PostMessage 계열 인라인 후킹        : 프로세스 내 송신자(스레드, 호출 주소)
 //
 // 주의: 이 DLL은 대상 프로세스의 일부로 실행된다. MFC를 쓰지 않고, 정적 CRT로 빌드하며,
@@ -64,6 +67,10 @@ struct SentEnt {
 #define MQM_SENT_STACK 32
 static CurMsg   g_cur;
 static uint64_t g_gapStart;
+static uint64_t g_pumpEnter;     // 지금 들어가 있는 펌프 호출의 시작 시각 (0 = 펌프 호출 안이 아님)
+static uint64_t g_stallMinTicks; // 펌프 안 지연으로 기록하는 최소 길이 (20ms)
+static uint64_t g_ticksPerMs;
+static LONG     g_whDequeues;    // WH_GETMESSAGE 훅이 알려 준 꺼냄 횟수 (인라인 경로와 겹치지 않게 하는 용도)
 static LONG     g_dispatchDepth;
 static SentEnt  g_sent[MQM_SENT_STACK];
 static int      g_sentTop;
@@ -129,12 +136,22 @@ static void ZeroRec(MqmRecord& r)
     r.hwnd = 0; r.message = 0; r.waitMs = 0; r.tid = 0; r.type = 0; r.depth = 0; r.flags = 0;
 }
 
+// 펌프 밖 시간의 시작을 기록한다 (0 = 끝). 모니터가 볼 수 있게 헤더에도 적는다.
+static inline void SetGap(uint64_t start)
+{
+    if (g_gapStart == start) return;
+    g_gapStart = start;
+    if (g_hdr) g_hdr->gapStartQpc = (LONG64)start;
+}
+
 static void ResetThreadState()
 {
     g_cur.active = false;
-    g_gapStart = 0;
+    SetGap(0);
+    g_pumpEnter = 0;
     g_dispatchDepth = 0;
     g_sentTop = 0;
+    if (g_hdr) g_hdr->sentStartQpc = 0;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -221,8 +238,10 @@ static void TryAttach(DWORD tid)
     g_session = h->sessionId;
     g_probeMsg = h->probeMsg;
     for (int i = 0; i < 1024; i++) InterlockedExchange64(&g_stackSeen[i], 0);
-    g_gapMinTicks = (uint64_t)(h->qpcFreq / 1000);
-    if (g_gapMinTicks == 0) g_gapMinTicks = 1;
+    g_ticksPerMs = (uint64_t)(h->qpcFreq / 1000);
+    if (g_ticksPerMs == 0) g_ticksPerMs = 1;
+    g_gapMinTicks = g_ticksPerMs;
+    g_stallMinTicks = g_ticksPerMs * 20;
     g_lastAliveCheck = GetTickCount();
     ResetThreadState();
 
@@ -296,14 +315,16 @@ static void PumpEnter()
             Emit(r);
         }
     }
-    g_gapStart = 0;
+    SetGap(0);
+    g_pumpEnter = now;
 }
 
 // 펌프 호출에서 돌아왔다. 꺼낸 메시지가 없으면 여기서부터는 "펌프 밖 시간"이다.
 static void PumpLeave()
 {
     if (!g_attached) return;
-    if (!g_cur.active) g_gapStart = Qpc();
+    g_pumpEnter = 0;
+    if (!g_cur.active) SetGap(Qpc());
 }
 
 // WH_GETMESSAGE 훅에서 호출. 메시지 1건을 큐에서 꺼냈다.
@@ -312,12 +333,39 @@ static void OnDequeue(MSG* m)
     MqmHeader* h = g_hdr;
     uint64_t now = Qpc();
 
-    if (m->message == g_probeMsg && m->hwnd == NULL && g_probeMsg != 0) {
-        if ((LONG)m->wParam == h->probeId) {
+    DWORD tick = GetTickCount();
+    DWORD wait = tick - (DWORD)m->time;
+    // 시각이 앞서 있으면 0으로 본다. WM_QUIT은 큐에 들어 있던 메시지가 아니다.
+    if (wait > 0x7FFFFFFFu || m->message == WM_QUIT || m->time == 0) wait = 0;
+
+    // 이 메시지가 큐에서 기다리는 동안 스레드는 펌프 호출 안에 있었다. 한가했다면 바로 꺼냈을 것이므로
+    // 그 시간은 펌프 호출 안에서 다른 일(다른 스레드가 보낸 메시지 처리 등)에 붙잡혀 있던 시간이다.
+    // Sent 추적을 켰으면 그쪽이 정확히 재므로 여기서는 기록하지 않는다.
+    if (g_pumpEnter && wait >= 36 && !(h->options & MQM_OPT_SENT)) {
+        uint64_t inPump = now - g_pumpEnter;
+        uint64_t waited = (uint64_t)(wait - 16) * g_ticksPerMs;  // MSG.time의 단위(최대 16ms)만큼 덜 잡는다
+        uint64_t stall = inPump < waited ? inPump : waited;
+        if (stall >= g_stallMinTicks) {
             MqmRecord r;
             ZeroRec(r);
-            uint64_t postQpc = (uint64_t)h->probePostQpc;
-            LONG64 depth = h->dequeueCount - h->probePostCount;
+            r.type = MQM_REC_GAP;
+            r.qpc = now - stall;
+            r.dur = stall;
+            r.message = MQM_GAP_INPUMP;
+            r.flags = MQM_F_INPUMP;
+            r.depth = (uint16_t)(g_dispatchDepth + g_sentTop);
+            Emit(r);
+        }
+    }
+    g_pumpEnter = 0;  // 같은 펌프 호출에서 두 번 기록하지 않는다
+
+    if (m->message == g_probeMsg && m->hwnd == NULL && g_probeMsg != 0) {
+        MqmProbeSlot* ps = &h->probes[(uint32_t)m->wParam % MQM_PROBE_SLOTS];
+        if ((LONG)m->wParam == ps->id) {
+            MqmRecord r;
+            ZeroRec(r);
+            uint64_t postQpc = (uint64_t)ps->postQpc;
+            LONG64 depth = h->dequeueCount - ps->postCount;
             r.type = MQM_REC_PROBE;
             r.qpc = postQpc;
             r.dur = now > postQpc ? now - postQpc : 0;
@@ -333,9 +381,6 @@ static void OnDequeue(MSG* m)
 
     if (g_cur.active) CloseCur(now, MQM_F_NOPUMPMARK);
 
-    DWORD tick = GetTickCount();
-    DWORD wait = tick - (DWORD)m->time;
-    if (wait > 0x7FFFFFFFu) wait = 0;  // 시각이 앞서 있으면 0으로 본다
 
     g_cur.active = true;
     g_cur.hwnd = (uint32_t)(uintptr_t)m->hwnd;
@@ -346,7 +391,7 @@ static void OnDequeue(MSG* m)
     g_cur.start = now;
     g_cur.depth = (uint16_t)(g_dispatchDepth + g_sentTop);
     g_cur.flags = m->hwnd ? 0 : MQM_F_THREADMSG;
-    g_gapStart = 0;
+    SetGap(0);
 
     InterlockedIncrement64(&h->dequeueCount);
     h->curMessage = g_cur.message;
@@ -354,6 +399,19 @@ static void OnDequeue(MSG* m)
     h->curDepth = g_cur.depth;
     InterlockedExchange64(&h->curStartQpc, (LONG64)now);
     InterlockedExchange(&h->curActive, 1);
+}
+
+// GetMessage/PeekMessage가 돌아왔다. 메시지를 꺼냈으면 여기서 기록한다.
+// WH_GETMESSAGE 훅이 걸려 있으면 그쪽이 먼저 알려 주므로(seen이 달라짐) 다시 기록하지 않는다.
+static void PumpReturn(bool gotMessage, MSG* m, LONG seen)
+{
+    if (!g_attached) return;
+    if (gotMessage && m && g_whDequeues == seen) {
+        DWORD e = GetLastError();
+        OnDequeue(m);
+        SetLastError(e);
+    }
+    PumpLeave();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -370,7 +428,10 @@ extern "C" LRESULT CALLBACK MqmGetMsgProc(int code, WPARAM wParam, LPARAM lParam
     if (g_attached && tid == g_tid) CheckSession();
     if (!g_attached) TryAttach(tid);
     if (!(g_attached && tid == g_tid)) return CallNextHookEx(NULL, code, wParam, lParam);
-    if (wParam & PM_REMOVE) OnDequeue((MSG*)lParam);
+    if (wParam & PM_REMOVE) {
+        g_whDequeues++;
+        OnDequeue((MSG*)lParam);
+    }
     g_inGetMsg = tid;
     LRESULT r = CallNextHookEx(NULL, code, wParam, lParam);
     g_inGetMsg = 0;
@@ -416,6 +477,7 @@ extern "C" LRESULT CALLBACK MqmCallWndProc(int code, WPARAM wParam, LPARAM lPara
             e.depth = (uint16_t)(g_dispatchDepth + g_sentTop);
             e.flags = g_cur.active ? MQM_F_INHANDLER : 0;
             e.start = Qpc();
+            if (g_sentTop == 0) g_hdr->sentStartQpc = (LONG64)e.start;
             g_sentTop++;
         }
     }
@@ -447,6 +509,7 @@ extern "C" LRESULT CALLBACK MqmCallWndRetProc(int code, WPARAM wParam, LPARAM lP
                 r.depth = e.depth;
                 r.flags = e.flags;
                 g_sentTop = i;
+                if (i == 0) g_hdr->sentStartQpc = 0;
                 Emit(r);
                 break;
             }
@@ -463,34 +526,38 @@ extern "C" LRESULT CALLBACK MqmCallWndRetProc(int code, WPARAM wParam, LPARAM lP
 // ---------------------------------------------------------------------------------------------
 static BOOL WINAPI Hook_GetMessageW(LPMSG m, HWND h, UINT a, UINT b)
 {
-    bool mon = IsMon();
-    if (mon) PumpEnter();
+    if (!IsMon()) return g_oGetMessageW(m, h, a, b);
+    PumpEnter();
+    LONG seen = g_whDequeues;
     BOOL r = g_oGetMessageW(m, h, a, b);
-    if (mon) PumpLeave();
+    PumpReturn(r != -1, m, seen);
     return r;
 }
 static BOOL WINAPI Hook_GetMessageA(LPMSG m, HWND h, UINT a, UINT b)
 {
-    bool mon = IsMon();
-    if (mon) PumpEnter();
+    if (!IsMon()) return g_oGetMessageA(m, h, a, b);
+    PumpEnter();
+    LONG seen = g_whDequeues;
     BOOL r = g_oGetMessageA(m, h, a, b);
-    if (mon) PumpLeave();
+    PumpReturn(r != -1, m, seen);
     return r;
 }
 static BOOL WINAPI Hook_PeekMessageW(LPMSG m, HWND h, UINT a, UINT b, UINT f)
 {
-    bool mon = IsMon();
-    if (mon) PumpEnter();
+    if (!IsMon()) return g_oPeekMessageW(m, h, a, b, f);
+    PumpEnter();
+    LONG seen = g_whDequeues;
     BOOL r = g_oPeekMessageW(m, h, a, b, f);
-    if (mon) PumpLeave();
+    PumpReturn(r && (f & PM_REMOVE), m, seen);
     return r;
 }
 static BOOL WINAPI Hook_PeekMessageA(LPMSG m, HWND h, UINT a, UINT b, UINT f)
 {
-    bool mon = IsMon();
-    if (mon) PumpEnter();
+    if (!IsMon()) return g_oPeekMessageA(m, h, a, b, f);
+    PumpEnter();
+    LONG seen = g_whDequeues;
     BOOL r = g_oPeekMessageA(m, h, a, b, f);
-    if (mon) PumpLeave();
+    PumpReturn(r && (f & PM_REMOVE), m, seen);
     return r;
 }
 // 메시지를 기다리는 호출도 펌프로 취급한다. 그러지 않으면 대기 시간이 "펌프 밖 시간"으로 잡힌다.

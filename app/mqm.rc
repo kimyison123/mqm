@@ -31,7 +31,7 @@ BEGIN
     GROUPBOX        "측정",IDC_STATIC,7,62,266,58
     LTEXT           "큐 깊이 프로브 주기 (ms, 0 = 끔)",IDC_STATIC,16,77,110,10
     EDITTEXT        IDC_PROBE_MS,130,75,60,13,ES_AUTOHSCROLL | ES_NUMBER
-    CONTROL         "다른 스레드가 SendMessage로 보낸 메시지 측정",IDC_OPT_SENT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,92,250,10
+    CONTROL         "Sent 메시지 하나씩 측정 (대상이 느려짐)",IDC_OPT_SENT,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,92,250,10
     CONTROL         "PostMessage 송신자 추적 (스레드, 호출 위치)",IDC_OPT_POST,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,105,250,10
     GROUPBOX        "자동 기록",IDC_STATIC,7,125,266,62
     CONTROL         "임계를 넘으면 전후 구간을 파일로 저장",IDC_AUTOCAPTURE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,16,139,250,10

@@ -87,6 +87,7 @@
     <ClCompile Include="main.cpp" />
     <ClCompile Include="..\..\core\analyzer.cpp" />
     <ClCompile Include="..\..\core\format.cpp" />
+    <ClCompile Include="..\..\core\hotspots.cpp" />
     <ClCompile Include="..\..\core\logfile.cpp" />
     <ClCompile Include="..\..\core\monitor.cpp" />
     <ClCompile Include="..\..\core\msgnames.cpp" />

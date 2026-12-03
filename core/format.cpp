@@ -2,14 +2,20 @@
 
 namespace mqm {
 
-std::wstring TypeName(uint16_t type)
+std::wstring GapName(uint32_t message)
+{
+    if (message == MQM_GAP_INPUMP) return L"(펌프 호출 안에서 지연: 다른 스레드가 보낸 메시지 처리 등)";
+    return L"(메시지와 무관한 작업)";
+}
+
+std::wstring TypeName(uint16_t type, uint32_t message)
 {
     switch (type) {
     case MQM_REC_MSG:   return L"Posted";
     case MQM_REC_SENT:  return L"Sent";
     case MQM_REC_POST:  return L"Post 호출";
     case MQM_REC_PROBE: return L"프로브";
-    case MQM_REC_GAP:   return L"펌프 밖";
+    case MQM_REC_GAP:   return message == MQM_GAP_INPUMP ? L"펌프 안" : L"펌프 밖";
     }
     return L"?";
 }

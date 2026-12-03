@@ -1,10 +1,11 @@
-// MainFrm.h - 메인 창: 상태 표시줄 + 그래프 + 탭(집계 / 큐 내용 / 로그 / 송신자)
+// MainFrm.h - 메인 창: 상태 표시줄 + 그래프 + 탭(집계 / 큐 내용 / 로그 / 송신자 / 지연 지점)
 #pragma once
 
 #include "GraphWnd.h"
 #include "SourceWnd.h"
 #include "../core/monitor.h"
 #include "../core/targets.h"
+#include "../core/hotspots.h"
 #include <map>
 
 class CMainFrame : public CFrameWnd
@@ -45,6 +46,8 @@ protected:
     afx_msg void OnOptSent();
     afx_msg void OnOptPostTrace();
     afx_msg void OnOptAutoCapture();
+    afx_msg void OnOptSysLoops();
+    afx_msg void OnOptSample();
     afx_msg void OnOptSettings();
 
     afx_msg void OnUpdateDetach(CCmdUI* pCmdUI);
@@ -60,6 +63,8 @@ protected:
     afx_msg void OnUpdateOptSent(CCmdUI* pCmdUI);
     afx_msg void OnUpdateOptPostTrace(CCmdUI* pCmdUI);
     afx_msg void OnUpdateOptAutoCapture(CCmdUI* pCmdUI);
+    afx_msg void OnUpdateOptSysLoops(CCmdUI* pCmdUI);
+    afx_msg void OnUpdateOptSample(CCmdUI* pCmdUI);
 
     afx_msg void OnTabChange(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnGetDispInfoStats(NMHDR* pNMHDR, LRESULT* pResult);
@@ -71,6 +76,9 @@ protected:
     afx_msg void OnColumnClickPost(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnDblClkStats(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnDblClkPost(NMHDR* pNMHDR, LRESULT* pResult);
+    afx_msg void OnGetDispInfoHot(NMHDR* pNMHDR, LRESULT* pResult);
+    afx_msg void OnDblClkHot(NMHDR* pNMHDR, LRESULT* pResult);
+    afx_msg void OnDblClkLog(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnClickLog(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnCustomDrawLog(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnCustomDrawStats(NMHDR* pNMHDR, LRESULT* pResult);
@@ -100,6 +108,9 @@ private:
     void RefreshLog(bool force, bool full);
     void RefreshPosts(bool force);
     void RefreshQueue(bool force);
+    void RefreshHot(bool force);
+    void ShowSamples(const std::vector<mqm::StackSample>& samples, const std::wstring& title,
+                     const std::wstring& pickFile, uint32_t pickLine);
     void RefreshCurrentTab(bool force);
     void RefreshAll(bool force);
     void ShowTab(int tab);
@@ -109,6 +120,7 @@ private:
     std::wstring LogText(const MqmRecord& r, int col);
     std::wstring PostText(const mqm::PostStat& p, int col);
     std::wstring QueueText(size_t row, int col);
+    std::wstring HotText(const mqm::HotSpot& h, int col);
     void SortStats();
     void SortPosts();
 
@@ -120,8 +132,8 @@ private:
     CStatic   m_info;
     CGraphWnd m_graph;
     CTabCtrl  m_tab;
-    CListCtrl m_listStats, m_listLog, m_listPost, m_listQueue;
-    CSourceWnd m_sourceWnd;       // 송신 위치 창 (처음 쓸 때 만든다)
+    CListCtrl m_listStats, m_listLog, m_listPost, m_listQueue, m_listHot;
+    CSourceWnd m_sourceWnd;       // 호출 스택 창 (처음 쓸 때 만든다)
     int       m_curTab;
     UINT      m_tick;
     CString   m_infoText;
@@ -155,4 +167,9 @@ private:
     int       m_postSortCol;
     bool      m_postSortDesc;
     bool      m_postsDirty;
+
+    // 지연 지점 탭: 오래 걸린 처리 도중에 채집한 호출 스택을 줄 단위로 모은 것
+    mqm::HotSpotTable m_hot;
+    std::vector<mqm::HotSpot> m_hotRows;  // 표본이 많은 순
+    bool      m_hotDirty;
 };

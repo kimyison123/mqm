@@ -62,6 +62,23 @@ void Session::InstallSentHooks(bool on)
     }
 }
 
+// WH_GETMESSAGE 훅은 DLL을 대상에 올릴 때 꼭 필요하고, 그 뒤에는 인라인 후킹이 같은 일을 훨씬 싸게 한다.
+void Session::InstallGetMsgHook(bool on)
+{
+    if (on) {
+        if (!m_hkGet && m_pGet) m_hkGet = SetWindowsHookExW(WH_GETMESSAGE, m_pGet, m_hDll, m_tid);
+    } else if (m_hkGet) {
+        UnhookWindowsHookEx(m_hkGet);
+        m_hkGet = NULL;
+    }
+}
+
+bool Session::InlinePumpOk() const
+{
+    const uint32_t need = MQM_HOOK_GETMESSAGE | MQM_HOOK_PEEKMESSAGE;
+    return m_hdr && (m_hdr->hookMask & need) == need;
+}
+
 bool Session::TargetAlive() const
 {
     if (!m_hProcess) return false;
@@ -181,7 +198,9 @@ bool Session::Attach(DWORD pid, DWORD tid, const SessionOptions& opt, std::wstri
     InterlockedExchange64(&m_hdr->postCount, 0);
     InterlockedExchange64(&m_hdr->postFailCount, 0);
     InterlockedExchange(&m_hdr->curActive, 0);
-    InterlockedExchange(&m_hdr->probeId, 0);
+    InterlockedExchange64(&m_hdr->gapStartQpc, 0);
+    InterlockedExchange64(&m_hdr->sentStartQpc, 0);
+    for (int i = 0; i < MQM_PROBE_SLOTS; i++) InterlockedExchange(&m_hdr->probes[i].id, 0);
     InterlockedExchange(&m_hdr->sessionId, session);  // 마지막에 쓴다
     m_readSeq = 0;
     m_stuck = 0;
@@ -227,6 +246,8 @@ bool Session::Attach(DWORD pid, DWORD tid, const SessionOptions& opt, std::wstri
     } else if (opt.postTrace && !(mask & MQM_HOOK_POSTMESSAGE)) {
         m_warning = L"PostMessage 인라인 후킹에 실패해 송신자 추적을 쓸 수 없습니다.";
     }
+    // 7) DLL이 올라갔고 인라인 후킹이 됐으면 WH_GETMESSAGE 훅은 걷어 낸다 (DLL은 대상에 고정되어 남는다).
+    if (InlinePumpOk() && !opt.sysLoops) InstallGetMsgHook(false);
     return true;
 }
 
@@ -235,6 +256,7 @@ void Session::SetOptions(const SessionOptions& opt)
     if (!m_hdr) return;
     InterlockedExchange(&m_hdr->options, (opt.sent ? MQM_OPT_SENT : 0) | (opt.postTrace ? MQM_OPT_POSTTRACE : 0));
     InstallSentHooks(opt.sent);
+    if (m_hdr->state == MQM_STATE_ATTACHED) InstallGetMsgHook(opt.sysLoops || !InlinePumpOk());
 }
 
 void Session::Detach()
@@ -317,9 +339,11 @@ bool Session::SendProbe(LONG& idOut, DWORD& err)
     if (!m_hdr || m_hdr->state != MQM_STATE_ATTACHED) return false;
     LONG id = ++m_probeId;
     if (id == 0) id = ++m_probeId;
-    InterlockedExchange64(&m_hdr->probePostCount, ReadI64(&m_hdr->dequeueCount));
-    InterlockedExchange64(&m_hdr->probePostQpc, (LONG64)QpcNow());
-    InterlockedExchange(&m_hdr->probeId, id);
+    MqmProbeSlot* ps = &m_hdr->probes[(uint32_t)id % MQM_PROBE_SLOTS];
+    InterlockedExchange(&ps->id, 0);
+    InterlockedExchange64(&ps->postCount, ReadI64(&m_hdr->dequeueCount));
+    InterlockedExchange64(&ps->postQpc, (LONG64)QpcNow());
+    InterlockedExchange(&ps->id, id);
     if (!PostThreadMessageW(m_tid, m_hdr->probeMsg, (WPARAM)id, 0)) {
         err = GetLastError();
         return false;

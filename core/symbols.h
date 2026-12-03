@@ -41,6 +41,12 @@ public:
     void Clear();
 
     std::wstring Resolve(uint64_t addr);
+    // 대상 스레드를 잠깐 멈추고 호출 스택을 채집한다. 멈춰 있는 동안에는 레지스터와 스택 메모리만 복사하고
+    // (수십~수백 µs), 스택을 따라 올라가는 일은 스레드를 다시 돌린 뒤에 복사본으로 한다.
+    // frames[0]은 그 순간 실행 중이던 곳(+1, 다른 주소와 같은 방식으로 조회할 수 있게), 뒤로 갈수록 호출한 쪽.
+    // qpc에는 멈춘 시각, suspendedUs에는 멈춰 있던 시간을 돌려준다.
+    bool CaptureStack(HANDLE hThread, std::vector<uint64_t>& frames, uint64_t& qpc, uint32_t& suspendedUs,
+                      size_t maxFrames);
     // 소스 위치를 알면 true. out[0]이 가장 안쪽이다.
     bool GetSource(uint64_t addr, SourceChain& out);
     void GetSources(SourceList& out);
@@ -51,6 +57,7 @@ public:
 
 private:
     void RefreshModules();
+    void EnsureModuleFor(uint64_t addr);
     bool EnsureDbgHelp();
     void FillRange(uint64_t funcAddr, uint32_t funcSize, SourceLoc& loc);
     std::wstring ModuleOffset(uint64_t addr);

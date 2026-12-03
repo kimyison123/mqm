@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 #define MQM_MAGIC        0x314D514Du   // 'MQM1'
-#define MQM_VERSION      2u
+#define MQM_VERSION      3u
 #define MQM_HEADER_BYTES 4096u
 #define MQM_RING_BITS    17
 #define MQM_RING_SIZE    (1u << MQM_RING_BITS)
@@ -25,7 +25,8 @@ enum MqmRecType {
     MQM_REC_POST  = 3,  // 프로세스 내 PostMessage 호출 1건 (송신자 추적)
     MQM_REC_PROBE = 4,  // 프로브 도착 (큐 깊이 표본)
     MQM_REC_GAP   = 5,  // 메시지와 무관하게 펌프 밖에서 보낸 시간 (OnIdle 등)
-    MQM_REC_STACK = 6   // POST 호출 스택의 뒷부분 (호출 위치마다 한 번만 보낸다)
+    MQM_REC_STACK = 6,  // POST 호출 스택의 뒷부분 (호출 위치마다 한 번만 보낸다)
+    MQM_REC_SAMPLE = 7  // 오래 걸리는 처리 도중에 모니터가 밖에서 채집한 호출 스택 (대상은 만들지 않는다)
 };
 
 // 레코드 플래그
@@ -35,6 +36,11 @@ enum MqmRecType {
 #define MQM_F_POSTFAILED  0x0008u  // PostMessage 실패
 #define MQM_F_QUOTA       0x0010u  // 실패 원인이 큐 한도 초과 (ERROR_NOT_ENOUGH_QUOTA)
 #define MQM_F_THREADPOST  0x0020u  // PostThreadMessage 호출
+#define MQM_F_INPUMP      0x0040u  // GAP: 펌프 호출 안에서 막혀 있던 시간 (다른 스레드가 보낸 메시지 처리 등)
+
+// GAP 레코드의 message 칸 (집계를 나누는 용도)
+#define MQM_GAP_OUTSIDE 0u  // 펌프 밖에서 보낸 시간
+#define MQM_GAP_INPUMP  1u  // 펌프 호출 안에서 막혀 있던 시간
 
 // 옵션 비트 (MqmHeader::options)
 #define MQM_OPT_SENT      0x0001   // Sent 메시지 측정
@@ -82,6 +88,10 @@ struct MqmRecord {
 #define MQM_STACK_PER_REC 6
 #define MQM_STACK_MAX_RECS 2
 
+// MQM_REC_SAMPLE: qpc = 채집한 시각, dur = 그때 하고 있던 일의 시작 시각, depth = 몇 번째 조각인지,
+//   flags = 전체 주소 수, 나머지 칸에 주소 6개 (맨 앞이 그 순간 실행 중이던 곳).
+#define MQM_SAMPLE_MAX_FRAMES 48
+
 static inline uint64_t MqmStackKey(uint64_t c0, uint64_t c1, uint64_t c2)
 {
     uint64_t h = c0 * 0x9E3779B97F4A7C15ull;
@@ -112,6 +122,15 @@ static inline void MqmStackGet(const MqmRecord* r, uint64_t* f)
     f[5] = (uint64_t)r->waitMs | ((uint64_t)r->tid << 32);
 }
 
+// 프로브 1건의 정보 (exe가 쓰고 DLL이 읽는다). 큐가 밀려 있으면 여러 개가 동시에 큐에 들어 있을 수 있다.
+#define MQM_PROBE_SLOTS 64
+struct MqmProbeSlot {
+    volatile LONG   id;         // 마지막에 쓴다
+    uint32_t        pad;
+    volatile LONG64 postQpc;    // 프로브를 post한 시각
+    volatile LONG64 postCount;  // 그때의 dequeueCount
+};
+
 struct MqmHeader {
     uint32_t magic;
     uint32_t version;
@@ -138,11 +157,12 @@ struct MqmHeader {
     uint32_t curHwnd;
     uint32_t curDepth;
     volatile LONG64 curStartQpc;
-    // 프로브 (exe가 쓰고 DLL이 읽는다)
-    volatile LONG probeId;
-    uint32_t probePad;
-    volatile LONG64 probePostQpc;
-    volatile LONG64 probePostCount;
+    // 프로브 (exe가 쓰고 DLL이 읽는다). 프로브 ID를 MQM_PROBE_SLOTS로 나눈 나머지 칸을 쓴다.
+    MqmProbeSlot probes[MQM_PROBE_SLOTS];
+    // 메시지 처리 말고 스레드가 붙잡혀 있는 일의 시작 시각 (0 = 없음). 모니터가 스택을 채집할 때 본다.
+    // 대상 쪽 부담을 줄이려고 잠금 없이 쓴다. 읽는 쪽은 두 번 읽어 같은 값인지 확인한다.
+    volatile LONG64 gapStartQpc;   // 펌프 밖에서 보내는 시간
+    volatile LONG64 sentStartQpc;  // 다른 스레드가 보낸 메시지 (가장 바깥 것)
 };
 
 #pragma pack(pop)
