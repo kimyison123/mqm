@@ -84,6 +84,7 @@ static void PrintSummary(Monitor& mon)
             mon.Data().GetStack(p.c0, p.c1, p.c2, stack);
             int no = 0;
             for (size_t k = 0; k < stack.size(); k++) {
+                if (mon.Symbols().IsHookFrame(stack[k])) continue;  // mqm 자신의 훅 프레임
                 SourceChain chain;
                 if (mon.Symbols().GetSource(stack[k], chain)) {
                     for (size_t c = 0; c < chain.size(); c++)

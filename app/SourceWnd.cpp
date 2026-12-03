@@ -62,7 +62,7 @@ void CSourceWnd::ShowCall(SymbolResolver* sym, const std::vector<uint64_t>& stac
     // 호출 스택을 만든다. 인라인된 함수는 안쪽부터 한 줄씩 펼친다.
     m_stack.clear();
     for (size_t i = 0; i < stack.size(); i++) {
-        if (stack[i] == 0) continue;
+        if (stack[i] == 0 || sym->IsHookFrame(stack[i])) continue;  // mqm 자신의 훅 프레임은 뺀다
         SourceChain chain;
         if (sym->GetSource(stack[i], chain)) {
             for (size_t k = 0; k < chain.size(); k++) {

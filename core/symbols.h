@@ -44,6 +44,8 @@ public:
     // 소스 위치를 알면 true. out[0]이 가장 안쪽이다.
     bool GetSource(uint64_t addr, SourceChain& out);
     void GetSources(SourceList& out);
+    // mqm이 대상에 올린 DLL 안의 주소인가 (호출 스택에서 빼기 위한 것)
+    bool IsHookFrame(uint64_t addr);
     void GetModules(std::vector<ModuleInfo>& out);
     void GetResolved(std::vector<std::pair<uint64_t, std::wstring> >& out);
 

@@ -294,6 +294,18 @@ bool SymbolResolver::GetSource(uint64_t addr, SourceChain& out)
     return true;
 }
 
+bool SymbolResolver::IsHookFrame(uint64_t addr)
+{
+    if (addr == 0) return false;
+    Resolve(addr);  // 모듈 표가 비어 있으면 여기서 채워진다
+    AutoLock lk(m_lock);
+    for (size_t i = 0; i < m_modules.size(); i++) {
+        const ModuleInfo& m = m_modules[i];
+        if (addr >= m.base && addr < m.base + m.size) return _wcsnicmp(m.name.c_str(), L"mqmhook", 7) == 0;
+    }
+    return false;
+}
+
 void SymbolResolver::GetSources(SourceList& out)
 {
     AutoLock lk(m_lock);
