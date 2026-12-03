@@ -1,0 +1,90 @@
+// mqmdemo.rc - 데모 대화 상자와 버전 정보 (UTF-8, BOM 없음)
+#pragma code_page(65001)
+
+#include "resource.h"
+#include "afxres.h"
+
+LANGUAGE LANG_KOREAN, SUBLANG_DEFAULT
+
+IDD_DEMO DIALOGEX 0, 0, 520, 332
+STYLE DS_SETFONT | DS_CENTER | WS_MINIMIZEBOX | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "mqm 데모 - 메시지 큐 문제 만들기"
+FONT 9, "맑은 고딕", 400, 0, 0x81
+BEGIN
+    GROUPBOX        "① 폭주 - WM_APP+1을 계속 보냄",IDC_STATIC,7,7,186,62
+    LTEXT           "보내는 속도 (건/초)",IDC_STATIC,15,22,84,10
+    EDITTEXT        IDC_FLOOD_RATE,102,20,40,13,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "건당 처리 시간 (ms)",IDC_STATIC,15,38,84,10
+    EDITTEXT        IDC_FLOOD_COST,102,36,40,13,ES_AUTOHSCROLL
+    CONTROL         "시작",IDC_FLOOD_RUN,"Button",BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,149,20,36,29
+    LTEXT           "처리보다 빨리 보내면 큐가 밀립니다.",IDC_STATIC,15,54,170,10,WS_DISABLED
+
+    GROUPBOX        "② 한꺼번에 보내기 - WM_APP+1",IDC_STATIC,7,73,186,46
+    LTEXT           "보낼 건수",IDC_STATIC,15,88,84,10
+    EDITTEXT        IDC_BURST_COUNT,102,86,40,13,ES_AUTOHSCROLL | ES_NUMBER
+    PUSHBUTTON      "보내기",IDC_BURST_SEND,149,86,36,13
+    LTEXT           "10,000건을 넘으면 PostMessage가 실패합니다.",IDC_STATIC,15,104,174,10,WS_DISABLED
+
+    GROUPBOX        "③ 느린 핸들러 - WM_APP+2",IDC_STATIC,7,123,186,46
+    LTEXT           "처리 시간 (ms)",IDC_STATIC,15,138,84,10
+    EDITTEXT        IDC_SLOW_MS,102,136,40,13,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "보내는 주기 (ms)",IDC_STATIC,15,154,84,10
+    EDITTEXT        IDC_SLOW_PERIOD,102,152,40,13,ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "시작",IDC_SLOW_RUN,"Button",BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,149,136,36,29
+
+    GROUPBOX        "④ Sent 끼어들기 - SendMessage(WM_APP+3)",IDC_STATIC,7,173,186,46
+    LTEXT           "처리 시간 (ms)",IDC_STATIC,15,188,84,10
+    EDITTEXT        IDC_SENT_MS,102,186,40,13,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "보내는 주기 (ms)",IDC_STATIC,15,204,84,10
+    EDITTEXT        IDC_SENT_PERIOD,102,202,40,13,ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "시작",IDC_SENT_RUN,"Button",BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,149,186,36,29
+
+    GROUPBOX        "⑤ 펌프 밖 작업 - OnIdle에서 시간 소비",IDC_STATIC,7,223,186,30
+    LTEXT           "작업 시간 (ms)",IDC_STATIC,15,238,84,10
+    EDITTEXT        IDC_IDLE_MS,102,236,40,13,ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "시작",IDC_IDLE_RUN,"Button",BS_AUTOCHECKBOX | BS_PUSHLIKE | WS_TABSTOP,149,236,36,13
+
+    LTEXT           "자동 정지 (초, 0 = 계속)",IDC_STATIC,15,262,84,10
+    EDITTEXT        IDC_DURATION,102,260,40,13,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "값은 시작할 때 적용됩니다.",IDC_STATIC,15,277,170,10,WS_DISABLED
+    PUSHBUTTON      "모두 정지 (ESC)",IDC_STOP_ALL,7,293,90,16
+    PUSHBUTTON      "집계 초기화",IDC_RESET,103,293,90,16
+
+    CONTROL         "",IDC_DASH_FRAME,"Static",SS_BLACKFRAME | NOT WS_VISIBLE,200,7,313,218
+    LISTBOX         IDC_EVENTS,200,229,313,80,LBS_NOINTEGRALHEIGHT | LBS_NOSEL | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "",IDC_PIDINFO,7,316,506,10
+END
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041204b0"
+        BEGIN
+            VALUE "FileDescription", "mqm 데모 - 메시지 큐 문제 만들기"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "mqmdemo"
+            VALUE "ProductName", "mqm"
+            VALUE "ProductVersion", "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x412, 1200
+    END
+END
+
+// MFC 표준 리소스 (정적 링크 시 필요)
+#define _AFX_NO_SPLITTER_RESOURCES
+#define _AFX_NO_OLE_RESOURCES
+#define _AFX_NO_TRACKER_RESOURCES
+#define _AFX_NO_PROPERTY_RESOURCES
+LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+#include "afxres.rc"

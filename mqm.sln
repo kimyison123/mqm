@@ -17,6 +17,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "mqmcli", "tools\mqmcli\mqmc
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "testtarget", "tools\testtarget\testtarget.vcxproj", "{8060CD88-5743-511F-A09B-31E905B30CEC}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "mqmdemo", "demo\mqmdemo.vcxproj", "{E4588872-062A-5599-A5B6-A634A60E0D03}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -57,6 +59,14 @@ Global
 		{8060CD88-5743-511F-A09B-31E905B30CEC}.Release|x64.Build.0 = Release|x64
 		{8060CD88-5743-511F-A09B-31E905B30CEC}.Release|x86.ActiveCfg = Release|Win32
 		{8060CD88-5743-511F-A09B-31E905B30CEC}.Release|x86.Build.0 = Release|Win32
+		{E4588872-062A-5599-A5B6-A634A60E0D03}.Debug|x64.ActiveCfg = Debug|x64
+		{E4588872-062A-5599-A5B6-A634A60E0D03}.Debug|x64.Build.0 = Debug|x64
+		{E4588872-062A-5599-A5B6-A634A60E0D03}.Debug|x86.ActiveCfg = Debug|Win32
+		{E4588872-062A-5599-A5B6-A634A60E0D03}.Debug|x86.Build.0 = Debug|Win32
+		{E4588872-062A-5599-A5B6-A634A60E0D03}.Release|x64.ActiveCfg = Release|x64
+		{E4588872-062A-5599-A5B6-A634A60E0D03}.Release|x64.Build.0 = Release|x64
+		{E4588872-062A-5599-A5B6-A634A60E0D03}.Release|x86.ActiveCfg = Release|Win32
+		{E4588872-062A-5599-A5B6-A634A60E0D03}.Release|x86.Build.0 = Release|Win32
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

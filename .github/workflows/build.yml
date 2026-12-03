@@ -46,24 +46,36 @@ jobs:
         shell: pwsh
         run: ./tools/dev/smoke.ps1 -Bin bin\Release
 
+      - name: 화면 캡처
+        shell: pwsh
+        continue-on-error: true
+        run: ./tools/dev/screenshot.ps1 -Bin bin\Release -Out shots
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: screenshots
+          path: shots
+          if-no-files-found: ignore
+
       - name: 묶기
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist\mqm | Out-Null
-          Copy-Item bin\Release\*.exe, bin\Release\*.dll dist\mqm\
+          # testtarget은 동작 확인용이라 배포하지 않는다
+          Get-ChildItem bin\Release\* -Include *.exe, *.dll -Exclude testtarget* | Copy-Item -Destination dist\mqm\
           Copy-Item README.md dist\mqm\
           Copy-Item third_party\minhook\LICENSE.txt dist\mqm\LICENSE-MinHook.txt
           New-Item -ItemType Directory -Force dist\symbols | Out-Null
           Copy-Item bin\Release\*.pdb dist\symbols\
           Get-ChildItem dist -Recurse -File | Select-Object FullName, Length
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: mqm
           path: dist/mqm
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: mqm-symbols
           path: dist/symbols
@@ -76,7 +88,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: dist
 
