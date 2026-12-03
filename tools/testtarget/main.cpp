@@ -1,0 +1,220 @@
+// testtarget - mqm 확인용 대상 프로그램. 큐가 밀리는 대표적인 상황을 일부러 만든다.
+//
+//   testtarget [시나리오] [초]
+//     flood    : 워커 스레드가 WM_APP+1을 몰아서 post (건당 처리는 짧음)
+//     slow     : WM_APP+2를 500ms마다 post, 핸들러가 300ms 걸림
+//     sent     : 워커 스레드가 SendMessage(WM_APP+3), 핸들러가 30ms 걸림
+//     idle     : 메시지와 무관하게 펌프 밖에서 시간을 씀 (PeekMessage 루프 사이 150ms)
+//     overflow : 큐 한도(10,000)를 넘겨 post
+//     mix      : flood + slow + sent
+//   시나리오를 주지 않으면 메뉴에서 고른다. 초를 주면 그 시간 뒤에 스스로 끝난다.
+#include <windows.h>
+#include <shellapi.h>
+#include <stdlib.h>
+#include <wchar.h>
+
+#define WM_FLOOD    (WM_APP + 1)
+#define WM_SLOW     (WM_APP + 2)
+#define WM_SENT     (WM_APP + 3)
+#define WM_OVERFLOW (WM_APP + 4)
+
+enum { ID_FLOOD = 101, ID_SLOW, ID_SENT, ID_IDLE, ID_OVERFLOW, ID_STOP, ID_EXIT };
+#define TIMER_PAINT 2
+
+static HWND g_hwnd;
+static volatile LONG g_flood, g_slow, g_sent, g_idle, g_quit;
+static volatile LONG g_nFlood, g_nSlow, g_nSent, g_nOverflow, g_nPostFail;
+static LARGE_INTEGER g_freq;
+
+static void Spin(double ms)  // CPU를 쓰면서 지정한 시간만큼 머문다
+{
+    LARGE_INTEGER a, b;
+    QueryPerformanceCounter(&a);
+    for (;;) {
+        QueryPerformanceCounter(&b);
+        if ((double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)g_freq.QuadPart >= ms) break;
+    }
+}
+
+static DWORD WINAPI FloodThread(LPVOID)
+{
+    while (!g_quit) {
+        if (g_flood) {
+            for (int i = 0; i < 2000 && !g_quit; i++) {
+                if (!PostMessageW(g_hwnd, WM_FLOOD, (WPARAM)i, 0)) InterlockedIncrement(&g_nPostFail);
+            }
+            Sleep(1000);
+        } else {
+            Sleep(50);
+        }
+    }
+    return 0;
+}
+
+static DWORD WINAPI SlowThread(LPVOID)
+{
+    while (!g_quit) {
+        if (g_slow) PostMessageW(g_hwnd, WM_SLOW, 0, 0);
+        Sleep(500);
+    }
+    return 0;
+}
+
+static DWORD WINAPI SentThread(LPVOID)
+{
+    while (!g_quit) {
+        if (g_sent) SendMessageTimeoutW(g_hwnd, WM_SENT, 0, 0, SMTO_NORMAL, 2000, NULL);
+        Sleep(20);
+    }
+    return 0;
+}
+
+// 큐가 밀려 있으면 타이머 메시지가 오지 않으므로 종료는 별도 스레드가 맡는다.
+static DWORD WINAPI ExitThread_(LPVOID p)
+{
+    Sleep((DWORD)(UINT_PTR)p * 1000);
+    ExitProcess(0);
+    return 0;
+}
+
+static void PostOverflow()
+{
+    for (int i = 0; i < 15000; i++) {
+        if (!PostMessageW(g_hwnd, WM_OVERFLOW, (WPARAM)i, 0)) InterlockedIncrement(&g_nPostFail);
+    }
+}
+
+static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_FLOOD:
+        Spin(0.2);
+        InterlockedIncrement(&g_nFlood);
+        return 0;
+    case WM_SLOW:
+        Spin(300.0);
+        InterlockedIncrement(&g_nSlow);
+        return 0;
+    case WM_SENT:
+        Spin(30.0);
+        InterlockedIncrement(&g_nSent);
+        return 0;
+    case WM_OVERFLOW:
+        Spin(0.05);
+        InterlockedIncrement(&g_nOverflow);
+        return 0;
+    case WM_COMMAND:
+        switch (LOWORD(wp)) {
+        case ID_FLOOD: g_flood = !g_flood; break;
+        case ID_SLOW: g_slow = !g_slow; break;
+        case ID_SENT: g_sent = !g_sent; break;
+        case ID_IDLE: g_idle = !g_idle; break;
+        case ID_OVERFLOW: PostOverflow(); break;
+        case ID_STOP: g_flood = g_slow = g_sent = g_idle = 0; break;
+        case ID_EXIT: DestroyWindow(hwnd); break;
+        }
+        InvalidateRect(hwnd, NULL, TRUE);
+        return 0;
+    case WM_TIMER:
+        InvalidateRect(hwnd, NULL, TRUE);
+        return 0;
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        wchar_t line[256];
+        int y = 10;
+        wsprintfW(line, L"PID %u  TID %u", GetCurrentProcessId(), GetCurrentThreadId());
+        TextOutW(dc, 10, y, line, lstrlenW(line)); y += 22;
+        wsprintfW(line, L"폭주 %s (처리 %d)   느린 핸들러 %s (처리 %d)", g_flood ? L"ON" : L"off", g_nFlood,
+                  g_slow ? L"ON" : L"off", g_nSlow);
+        TextOutW(dc, 10, y, line, lstrlenW(line)); y += 22;
+        wsprintfW(line, L"Sent %s (처리 %d)   펌프 밖 작업 %s   한도 초과 처리 %d   post 실패 %d",
+                  g_sent ? L"ON" : L"off", g_nSent, g_idle ? L"ON" : L"off", g_nOverflow, g_nPostFail);
+        TextOutW(dc, 10, y, line, lstrlenW(line));
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_DESTROY:
+        g_quit = 1;
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
+{
+    QueryPerformanceFrequency(&g_freq);
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    const wchar_t* scenario = (argv && argc >= 2) ? argv[1] : L"";
+    int seconds = (argv && argc >= 3) ? _wtoi(argv[2]) : 0;
+
+    WNDCLASSW wc;
+    ZeroMemory(&wc, sizeof(wc));
+    wc.lpfnWndProc = WndProc;
+    wc.hInstance = hInst;
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.lpszClassName = L"MqmTestTarget";
+    RegisterClassW(&wc);
+
+    HMENU menu = CreateMenu();
+    HMENU sub = CreatePopupMenu();
+    AppendMenuW(sub, MF_STRING, ID_FLOOD, L"폭주: WM_APP+1을 몰아서 post");
+    AppendMenuW(sub, MF_STRING, ID_SLOW, L"느린 핸들러: WM_APP+2 처리에 300ms");
+    AppendMenuW(sub, MF_STRING, ID_SENT, L"Sent 끼어들기: 다른 스레드가 SendMessage(WM_APP+3)");
+    AppendMenuW(sub, MF_STRING, ID_IDLE, L"펌프 밖 작업: 메시지 사이에 150ms");
+    AppendMenuW(sub, MF_STRING, ID_OVERFLOW, L"큐 한도 초과: 15,000건 post");
+    AppendMenuW(sub, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(sub, MF_STRING, ID_STOP, L"모두 정지");
+    AppendMenuW(sub, MF_STRING, ID_EXIT, L"끝내기");
+    AppendMenuW(menu, MF_POPUP, (UINT_PTR)sub, L"시나리오");
+
+    g_hwnd = CreateWindowW(L"MqmTestTarget", L"mqm 테스트 대상", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+                           640, 180, NULL, menu, hInst, NULL);
+    if (!g_hwnd) return 1;
+    ShowWindow(g_hwnd, show);
+    UpdateWindow(g_hwnd);
+
+    if (!lstrcmpiW(scenario, L"flood") || !lstrcmpiW(scenario, L"mix")) g_flood = 1;
+    if (!lstrcmpiW(scenario, L"slow") || !lstrcmpiW(scenario, L"mix")) g_slow = 1;
+    if (!lstrcmpiW(scenario, L"sent") || !lstrcmpiW(scenario, L"mix")) g_sent = 1;
+    if (!lstrcmpiW(scenario, L"idle")) g_idle = 1;
+    bool overflow = !lstrcmpiW(scenario, L"overflow");
+    if (seconds > 0) CloseHandle(CreateThread(NULL, 0, ExitThread_, (LPVOID)(UINT_PTR)seconds, 0, NULL));
+    SetTimer(g_hwnd, TIMER_PAINT, 500, NULL);
+
+    HANDLE th[3];
+    th[0] = CreateThread(NULL, 0, FloodThread, NULL, 0, NULL);
+    th[1] = CreateThread(NULL, 0, SlowThread, NULL, 0, NULL);
+    th[2] = CreateThread(NULL, 0, SentThread, NULL, 0, NULL);
+
+    DWORD overflowAt = GetTickCount() + 3000;
+    MSG msg;
+    for (;;) {
+        if (g_idle) {
+            // PeekMessage 루프: 메시지가 없을 때 펌프 밖에서 작업한다.
+            bool quit = false;
+            while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) { quit = true; break; }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if (quit) break;
+            Spin(150.0);
+        } else {
+            BOOL r = GetMessageW(&msg, NULL, 0, 0);
+            if (r <= 0) break;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (overflow && (LONG)(GetTickCount() - overflowAt) >= 0) {
+            overflow = false;
+            PostOverflow();
+        }
+    }
+    g_quit = 1;
+    WaitForMultipleObjects(3, th, TRUE, 3000);
+    return 0;
+}

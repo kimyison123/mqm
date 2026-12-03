@@ -1,0 +1,217 @@
+// mqmcli - 콘솔용 모니터. GUI 없이 연결해서 초 단위 요약과 최종 집계를 출력한다.
+//
+//   mqmcli list
+//   mqmcli attach <pid> [tid] [--sec N] [--post] [--nosent] [--noprobe] [--thr-wait ms] [--thr-dur ms]
+//                              [--save 파일] [--nocapture]
+//   mqmcli load <파일>
+#include <windows.h>
+#include <stdio.h>
+#include <shellapi.h>
+#include <algorithm>
+#include "../../core/monitor.h"
+#include "../../core/targets.h"
+#include "../../core/msgnames.h"
+#include "../../core/format.h"
+
+using namespace mqm;
+
+static void Out(const std::wstring& s)
+{
+    int n = WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), NULL, 0, NULL, NULL);
+    std::string u(n, 0);
+    if (n) WideCharToMultiByte(CP_UTF8, 0, s.c_str(), (int)s.size(), &u[0], n, NULL, NULL);
+    fwrite(u.data(), 1, u.size(), stdout);
+    fflush(stdout);
+}
+
+static bool ByTotalDur(const MsgStat& a, const MsgStat& b) { return a.sumDur > b.sumDur; }
+static bool ByCount(const PostStat& a, const PostStat& b) { return a.count > b.count; }
+
+static void PrintSummary(Monitor& mon)
+{
+    Analyzer& an = mon.Data();
+    Totals t = an.GetTotals();
+    double span = t.lastQpc > t.firstQpc ? an.TicksToMs(t.lastQpc - t.firstQpc) : 0.0;
+    Out(Fmt(L"\n== 요약 ==\n레코드 %ls건 (Posted %ls, Sent %ls, Post 호출 %ls, 펌프 밖 %ls, 프로브 %ls), 유실 %ls건\n",
+            FmtCount(t.records).c_str(), FmtCount(t.msgCount).c_str(), FmtCount(t.sentCount).c_str(),
+            FmtCount(t.postCount).c_str(), FmtCount(t.gapCount).c_str(), FmtCount(t.probeCount).c_str(),
+            FmtCount(t.lost).c_str()));
+    Out(Fmt(L"구간 %.1f초, 최대 대기 %u ms, 최대 처리 %ls ms, 최대 큐 깊이 %d, 임계 초과 %ls건, post 실패 %ls건 (한도 초과 %ls건)\n",
+            span / 1000.0, t.maxWaitMs, FmtMs(an.TicksToMs(t.maxDur)).c_str(), t.maxDepth,
+            FmtCount(t.overCount).c_str(), FmtCount(t.postFail).c_str(), FmtCount(t.postQuota).c_str()));
+
+    std::vector<MsgStat> stats;
+    an.GetStats(stats);
+    std::sort(stats.begin(), stats.end(), ByTotalDur);
+    Out(L"\n== 메시지별 집계 (누적 처리 시간순) ==\n");
+    Out(L"종류     메시지                              건수   평균(ms)   최대(ms)   누적(ms)  점유%  평균대기  최대대기\n");
+    for (size_t i = 0; i < stats.size() && i < 25; i++) {
+        const MsgStat& s = stats[i];
+        std::wstring name = s.type == MQM_REC_GAP ? L"(메시지 없음)" : MsgName(s.message);
+        double sum = an.TicksToMs(s.sumDur);
+        Out(Fmt(L"%-8ls %-32ls %8ls %10ls %10ls %10.1f %5.1f %9.1f %9u\n", TypeName(s.type).c_str(), name.c_str(),
+                FmtCount(s.count).c_str(), FmtMs(sum / (double)s.count).c_str(),
+                FmtMs(an.TicksToMs(s.maxDur)).c_str(), sum, span > 0 ? sum * 100.0 / span : 0.0,
+                s.type == MQM_REC_MSG ? (double)s.sumWait / (double)s.count : 0.0, s.maxWait));
+    }
+
+    std::vector<PostStat> posts;
+    an.GetPostStats(posts);
+    if (!posts.empty()) {
+        std::sort(posts.begin(), posts.end(), ByCount);
+        Out(L"\n== 송신자별 집계 (건수순) ==\n");
+        for (size_t i = 0; i < posts.size() && i < 20; i++) {
+            const PostStat& p = posts[i];
+            Out(Fmt(L"%-28ls 스레드 %-6u %8ls건 실패 %ls  %ls\n", MsgName(p.message).c_str(), p.tid,
+                    FmtCount(p.count).c_str(), FmtCount(p.fail).c_str(), mon.Symbols().Resolve(p.c0).c_str()));
+            if (p.c1) Out(Fmt(L"%44ls<- %ls\n", L"", mon.Symbols().Resolve(p.c1).c_str()));
+            if (p.c2) Out(Fmt(L"%44ls<- %ls\n", L"", mon.Symbols().Resolve(p.c2).c_str()));
+        }
+    }
+}
+
+static int CmdList()
+{
+    std::vector<TargetWindow> list;
+    EnumTargets(list);
+    Out(L"   PID    TID 비트 실행 파일               창 제목\n");
+    for (size_t i = 0; i < list.size(); i++) {
+        const TargetWindow& t = list[i];
+        Out(Fmt(L"%6u %6u %4ls %-22ls %ls\n", t.pid, t.tid, t.bitsKnown ? (t.is64 ? L"64" : L"32") : L"?",
+                t.exe.c_str(), t.title.c_str()));
+    }
+    return 0;
+}
+
+static int CmdLoad(const std::wstring& path)
+{
+    Monitor mon;
+    std::wstring err;
+    if (!mon.LoadFile(path, err)) {
+        Out(L"오류: " + err + L"\n");
+        return 1;
+    }
+    Out(Fmt(L"파일: %ls\n대상: %ls (pid %u, tid %u, %d비트)\n", path.c_str(), mon.TargetExe().c_str(), mon.Pid(),
+            mon.Tid(), mon.Bits()));
+    PrintSummary(mon);
+    return 0;
+}
+
+static int CmdAttach(int argc, wchar_t** argv)
+{
+    DWORD pid = 0, tid = 0;
+    int sec = 10;
+    MonitorConfig cfg;
+    std::wstring savePath;
+    for (int i = 2; i < argc; i++) {
+        std::wstring a = argv[i];
+        if (a == L"--sec" && i + 1 < argc) sec = _wtoi(argv[++i]);
+        else if (a == L"--post") cfg.opt.postTrace = true;
+        else if (a == L"--nosent") cfg.opt.sent = false;
+        else if (a == L"--noprobe") cfg.probeIntervalMs = 0;
+        else if (a == L"--nocapture") cfg.autoCapture = false;
+        else if (a == L"--thr-wait" && i + 1 < argc) cfg.thrWaitMs = (uint32_t)_wtoi(argv[++i]);
+        else if (a == L"--thr-dur" && i + 1 < argc) cfg.thrDurMs = _wtof(argv[++i]);
+        else if (a == L"--save" && i + 1 < argc) savePath = argv[++i];
+        else if (a == L"--capdir" && i + 1 < argc) cfg.captureDir = argv[++i];
+        else if (a == L"--pre" && i + 1 < argc) cfg.preSec = _wtoi(argv[++i]);
+        else if (a == L"--post-sec" && i + 1 < argc) cfg.postSec = _wtoi(argv[++i]);
+        else if (!pid) pid = (DWORD)_wtoi(argv[i]);
+        else if (!tid) tid = (DWORD)_wtoi(argv[i]);
+    }
+    if (!pid) {
+        Out(L"pid가 필요합니다.\n");
+        return 2;
+    }
+    if (!tid) {
+        std::vector<TargetWindow> list;
+        EnumTargets(list);
+        for (size_t i = 0; i < list.size(); i++)
+            if (list[i].pid == pid) { tid = list[i].tid; break; }
+        if (!tid) {
+            Out(L"이 프로세스에서 보이는 창을 가진 스레드를 찾지 못했습니다. tid를 직접 지정하세요.\n");
+            return 2;
+        }
+    }
+    LoadUserMsgNames(ExeDir() + L"mqm_messages.txt");
+
+    Monitor mon;
+    std::wstring err;
+    if (!mon.Start(pid, tid, cfg, err)) {
+        Out(L"연결 실패: " + err + L"\n");
+        return 1;
+    }
+    Out(Fmt(L"연결됨: %ls (pid %u, tid %u), 후킹 상태 0x%02X\n", mon.TargetExe().c_str(), pid, tid,
+            mon.GetStatus().hookMask));
+    if (!mon.Warning().empty()) Out(L"경고: " + mon.Warning() + L"\n");
+    Out(L" 초   꺼냄/s  post/s  최대대기(ms)  최대처리(ms)  점유%  Sent%  밖%  큐깊이  처리 중\n");
+
+    for (int s = 0; s < sec; s++) {
+        Sleep(1000);
+        LiveStatus st = mon.GetStatus();
+        std::vector<Bucket> series;
+        uint64_t first = 0;
+        mon.Data().GetSeries(11, series, first);
+        // 마지막 칸은 아직 채워지는 중이므로 그 앞의 10칸(1초)을 본다.
+        uint32_t dq = 0, posted = 0, maxWait = 0, maxDur = 0;
+        uint64_t busy = 0, sent = 0, gap = 0;
+        int depth = -1;
+        size_t n = series.size() > 1 ? series.size() - 1 : 0;
+        for (size_t i = 0; i < n; i++) {
+            const Bucket& b = series[i];
+            dq += b.dequeued;
+            posted += b.posted;
+            if (b.maxWaitMs > maxWait) maxWait = b.maxWaitMs;
+            if (b.maxDurUs > maxDur) maxDur = b.maxDurUs;
+            busy += b.busyUs;
+            sent += b.sentUs;
+            gap += b.gapUs;
+        }
+        // 프로브 결과는 큐 지연만큼 늦게 도착하므로 가장 최근에 받은 값을 쓴다.
+        depth = mon.Data().GetTotals().lastDepth;
+        double window = n ? (double)n * kBucketMs * 1000.0 : 1.0;  // us
+        std::wstring cur = st.curActive ? Fmt(L"%ls %.0fms", MsgName(st.curMessage).c_str(), st.curElapsedMs)
+                                        : std::wstring(L"-");
+        if (st.targetExited) cur = L"(대상 종료)";
+        // 프로브가 오래 돌아오지 않으면 그동안 꺼낸 수가 큐 깊이의 하한이다.
+        std::wstring depthText = Fmt(L"%d", depth);
+        if (st.probePending && st.probePendingMs > 500.0)
+            depthText = Fmt(L">=%lld", (long long)st.probePendingDequeued);
+        Out(Fmt(L"%3d %8u %7u %13u %13ls %5.1f %6.1f %4.1f %7ls  %ls\n", s + 1, dq, posted, maxWait,
+                FmtMs(maxDur / 1000.0).c_str(), busy * 100.0 / window, sent * 100.0 / window,
+                gap * 100.0 / window, depthText.c_str(), cur.c_str()));
+        if (st.targetExited) break;
+    }
+
+    std::vector<std::wstring> caps;
+    mon.TakeCaptures(caps);
+    if (!savePath.empty()) {
+        if (mon.SaveAll(savePath, err)) Out(L"저장: " + savePath + L"\n");
+        else Out(L"저장 실패: " + err + L"\n");
+    }
+    PrintSummary(mon);  // 심볼 변환이 필요하므로 연결을 끊기 전에 출력한다
+    mon.Stop();
+    std::vector<std::wstring> more;
+    mon.TakeCaptures(more);
+    caps.insert(caps.end(), more.begin(), more.end());
+    for (size_t i = 0; i < caps.size(); i++) Out(L"자동 기록: " + caps[i] + L"\n");
+    return 0;
+}
+
+int main()
+{
+    SetConsoleOutputCP(CP_UTF8);
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv || argc < 2) {
+        Out(L"사용법:\n  mqmcli list\n  mqmcli attach <pid> [tid] [--sec N] [--post] [--nosent] [--noprobe]\n"
+            L"                [--thr-wait ms] [--thr-dur ms] [--save 파일] [--nocapture]\n  mqmcli load <파일>\n");
+        return 2;
+    }
+    std::wstring cmd = argv[1];
+    if (cmd == L"list") return CmdList();
+    if (cmd == L"load" && argc >= 3) return CmdLoad(argv[2]);
+    if (cmd == L"attach") return CmdAttach(argc, argv);
+    Out(L"알 수 없는 명령입니다.\n");
+    return 2;
+}

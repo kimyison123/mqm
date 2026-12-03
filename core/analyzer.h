@@ -1,0 +1,146 @@
+// analyzer.h - 레코드를 받아 통계, 시계열, 이력을 유지한다 (스레드 안전)
+#pragma once
+
+#include "util.h"
+#include "../shared/mqm_shared.h"
+#include <map>
+
+namespace mqm {
+
+// 메시지 ID별 집계 (종류별로 따로 센다)
+struct MsgStat {
+    uint32_t message;
+    uint16_t type;     // MQM_REC_MSG / MQM_REC_SENT / MQM_REC_GAP
+    uint64_t count;
+    uint64_t sumDur;   // QPC 틱
+    uint64_t maxDur;
+    uint64_t sumWait;  // ms
+    uint32_t maxWait;
+    uint64_t over;     // 임계 초과 건수
+};
+
+// 송신자별 집계
+struct PostStat {
+    uint32_t message;
+    uint32_t tid;
+    uint64_t c0, c1, c2;  // 호출 주소 (c0 = PostMessage를 부른 곳)
+    uint64_t count;
+    uint64_t fail;
+    uint64_t quota;       // 큐 한도 초과로 실패한 수
+};
+
+// 시계열 한 칸 (100ms)
+struct Bucket {
+    uint32_t maxWaitMs;  // 이 구간에 처리가 끝난 메시지의 최대 대기 시간
+    uint32_t maxDurUs;   // 최대 처리 시간
+    uint32_t busyUs;     // 메시지 처리에 쓴 시간
+    uint32_t sentUs;     // Sent 메시지 처리에 쓴 시간
+    uint32_t gapUs;      // 펌프 밖에서 쓴 시간
+    uint32_t dequeued;   // 꺼낸 메시지 수
+    uint32_t posted;     // 추적된 post 수
+    int32_t  depth;      // 프로브로 잰 큐 깊이 (-1 = 표본 없음)
+};
+
+struct Totals {
+    uint64_t records;
+    uint64_t msgCount, sentCount, postCount, gapCount, probeCount;
+    uint64_t postFail, postQuota;
+    uint64_t lost;
+    uint64_t overCount;
+    uint32_t maxWaitMs;
+    uint64_t maxDur;         // QPC 틱
+    int32_t  lastDepth;      // 마지막 프로브의 큐 깊이 (-1 = 없음)
+    int32_t  maxDepth;
+    uint64_t lastProbeDelay; // QPC 틱
+    uint64_t firstQpc, lastQpc;
+};
+
+struct LogFilter {
+    bool     byMessage;
+    uint32_t message;
+    uint32_t typeMask;   // 1 << MqmRecType 의 조합
+    double   minDurMs;
+    uint32_t minWaitMs;
+    bool     onlyOver;   // 임계를 넘은 레코드만
+    LogFilter() : byMessage(false), message(0), typeMask(0xFFFFFFFFu), minDurMs(0), minWaitMs(0), onlyOver(false) {}
+};
+
+const uint32_t kBucketMs = 100;
+
+class Analyzer {
+public:
+    Analyzer();
+
+    // 새 세션 또는 파일 로드 전에 호출한다.
+    void Reset(int64_t qpcFreq, uint64_t baseQpc, uint64_t baseWallFt, size_t historyCap);
+    void ClearStats();  // 이력과 시계열은 두고 집계만 지운다
+    void SetThresholds(uint32_t waitMs, double durMs);
+    void GetThresholds(uint32_t& waitMs, double& durMs);
+
+    void Add(const MqmRecord* recs, size_t n, uint64_t lost);
+    void Tick(uint64_t nowQpc);  // 레코드가 없어도 시계열을 현재 시각까지 전진시킨다
+
+    // 스냅샷
+    void GetStats(std::vector<MsgStat>& out);
+    void GetPostStats(std::vector<PostStat>& out);
+    Totals GetTotals();
+    // 마지막 n칸. firstIndex는 out[0]의 칸 번호 (시각 = firstIndex * 100ms)
+    void GetSeries(size_t n, std::vector<Bucket>& out, uint64_t& firstIndex);
+    // 필터에 맞는 최근 maxRows건 (시간순)
+    void CopyHistory(std::vector<MqmRecord>& out, const LogFilter& f, size_t maxRows);
+    void CopyRange(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MqmRecord>& out);
+    void CopyAll(std::vector<MqmRecord>& out);
+
+    // 임계 초과가 생겼으면 그 시각을 돌려주고 플래그를 내린다.
+    bool TakeTrigger(uint64_t& qpc);
+
+    // 시간 변환
+    int64_t  Freq() const { return m_freq; }
+    uint64_t BaseQpc() const { return m_baseQpc; }
+    uint64_t BaseWall() const { return m_baseWall; }
+    double   TicksToMs(uint64_t ticks) const { return (double)ticks * 1000.0 / (double)m_freq; }
+    double   RelSec(uint64_t qpc) const;
+    std::wstring WallTime(uint64_t qpc) const;  // HH:MM:SS.mmm (현지 시각)
+    bool Match(const MqmRecord& r, const LogFilter& f) const;
+    bool IsOver(const MqmRecord& r) const;
+
+private:
+    Bucket* BucketAt(uint64_t idx);
+    uint64_t BucketIndex(uint64_t qpc) const;
+    void AddSpan(uint64_t startQpc, uint64_t dur, int field);
+    void AddOne(const MqmRecord& r);
+
+    CsLock   m_lock;
+    int64_t  m_freq;
+    uint64_t m_baseQpc;
+    uint64_t m_baseWall;
+    uint32_t m_thrWaitMs;
+    double   m_thrDurMs;
+    uint64_t m_thrDurTicks;
+
+    std::vector<MqmRecord> m_hist;
+    size_t   m_histCap, m_histHead, m_histCount;
+
+    std::map<uint64_t, MsgStat> m_stats;
+    struct PostKey {
+        uint32_t message, tid;
+        uint64_t c0;
+        bool operator<(const PostKey& o) const
+        {
+            if (message != o.message) return message < o.message;
+            if (tid != o.tid) return tid < o.tid;
+            return c0 < o.c0;
+        }
+    };
+    std::map<PostKey, PostStat> m_posts;
+
+    std::vector<Bucket> m_buckets;
+    uint64_t m_bucketFirst, m_bucketLast;
+    bool     m_bucketAny;
+
+    Totals   m_tot;
+    bool     m_trigPending;
+    uint64_t m_trigQpc;
+};
+
+}  // namespace mqm

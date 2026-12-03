@@ -1,0 +1,137 @@
+// mqm_shared.h - 훅 DLL(대상 프로세스 안)과 모니터 exe가 함께 쓰는 공유 메모리 포맷
+//
+// 구조: [MqmHeader (4096바이트)] [MqmRecord x MQM_RING_SIZE]
+// - 기록은 DLL만 쓰고 exe는 읽기만 한다 (명령/옵션 필드는 exe가 쓴다).
+// - 링버퍼는 덮어쓰기 방식이다. exe가 늦으면 오래된 레코드를 잃고, 대상은 멈추지 않는다.
+#pragma once
+
+#include <windows.h>
+#include <stdint.h>
+
+#define MQM_MAGIC        0x314D514Du   // 'MQM1'
+#define MQM_VERSION      2u
+#define MQM_HEADER_BYTES 4096u
+#define MQM_RING_BITS    17
+#define MQM_RING_SIZE    (1u << MQM_RING_BITS)
+#define MQM_RING_MASK    (MQM_RING_SIZE - 1u)
+
+// 프로브용 등록 메시지 이름 (RegisterWindowMessage)
+#define MQM_PROBE_MSG_NAME L"MQM_PROBE_5F1C2A"
+
+// 레코드 종류
+enum MqmRecType {
+    MQM_REC_MSG   = 1,  // 큐에서 꺼낸 메시지 1건 (대기 시간 + 처리 시간)
+    MQM_REC_SENT  = 2,  // 다른 스레드가 SendMessage로 보낸 메시지 1건
+    MQM_REC_POST  = 3,  // 프로세스 내 PostMessage 호출 1건 (송신자 추적)
+    MQM_REC_PROBE = 4,  // 프로브 도착 (큐 깊이 표본)
+    MQM_REC_GAP   = 5   // 메시지와 무관하게 펌프 밖에서 보낸 시간 (OnIdle 등)
+};
+
+// 레코드 플래그
+#define MQM_F_THREADMSG   0x0001u  // hwnd가 NULL인 스레드 메시지
+#define MQM_F_NOPUMPMARK  0x0002u  // 다음 메시지를 꺼낼 때 닫힘 (커널 내부 루프 등, 유휴 시간이 섞일 수 있음)
+#define MQM_F_INHANDLER   0x0004u  // 다른 메시지 처리 도중에 끼어든 Sent 메시지
+#define MQM_F_POSTFAILED  0x0008u  // PostMessage 실패
+#define MQM_F_QUOTA       0x0010u  // 실패 원인이 큐 한도 초과 (ERROR_NOT_ENOUGH_QUOTA)
+#define MQM_F_THREADPOST  0x0020u  // PostThreadMessage 호출
+
+// 옵션 비트 (MqmHeader::options)
+#define MQM_OPT_SENT      0x0001   // Sent 메시지 측정
+#define MQM_OPT_POSTTRACE 0x0002   // PostMessage 송신자 추적
+
+// 명령 (MqmHeader::command)
+#define MQM_CMD_NONE   0
+#define MQM_CMD_DETACH 1
+
+// 상태 (MqmHeader::state)
+#define MQM_STATE_NONE     0
+#define MQM_STATE_ATTACHED 1
+#define MQM_STATE_DETACHED 2
+
+// 인라인 후킹 성공 여부 비트 (MqmHeader::hookMask)
+#define MQM_HOOK_GETMESSAGE  0x0001u
+#define MQM_HOOK_PEEKMESSAGE 0x0002u
+#define MQM_HOOK_DISPATCH    0x0004u
+#define MQM_HOOK_POSTMESSAGE 0x0008u
+#define MQM_HOOK_POSTTHREAD  0x0010u
+#define MQM_HOOK_WAIT        0x0020u  // MsgWaitForMultipleObjects(Ex), WaitMessage
+
+#pragma pack(push, 8)
+
+// 80바이트 고정. x86/x64 빌드에서 배치가 같다.
+struct MqmRecord {
+    LONG64   seq;         // 1부터 시작하는 일련번호. 레코드 내용을 다 쓴 뒤 마지막에 기록한다 (Interlocked로 접근).
+    uint64_t qpc;         // MSG/SENT/GAP: 처리 시작 시각, POST: 호출 시각, PROBE: 프로브를 post한 시각
+    uint64_t dur;         // MSG/SENT/GAP: 처리 시간, PROBE: 큐 지연 (QPC 틱). POST: 호출 주소 0
+    uint64_t wParam;      // PROBE: 큐 깊이
+    uint64_t lParam;
+    uint64_t c1;          // POST: 호출 주소 1 (한 단계 위)
+    uint64_t c2;          // POST: 호출 주소 2
+    uint32_t hwnd;
+    uint32_t message;
+    uint32_t waitMs;      // MSG: 큐 대기 시간 = 꺼낸 시각 - MSG.time
+    uint32_t tid;         // POST: 호출한 스레드
+    uint16_t type;        // MqmRecType
+    uint16_t depth;       // 꺼낸 시점의 중첩 깊이 (0 = 최상위 메시지 루프)
+    uint32_t flags;       // MQM_F_*
+};
+
+struct MqmHeader {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t headerBytes;
+    uint32_t recordBytes;
+    uint32_t ringSize;
+    uint32_t targetPid;
+    uint32_t targetTid;
+    uint32_t probeMsg;            // 등록 메시지 ID
+    volatile LONG sessionId;      // exe가 연결할 때마다 바꾼다
+    volatile LONG options;        // MQM_OPT_*
+    volatile LONG command;        // MQM_CMD_*
+    volatile LONG state;          // MQM_STATE_*
+    uint32_t hookMask;            // MQM_HOOK_*
+    uint32_t hookError;           // MinHook 오류 코드 (0 = 정상)
+    int64_t  qpcFreq;
+    volatile LONG64 writeSeq;     // 지금까지 할당된 레코드 수
+    volatile LONG64 dequeueCount; // 큐에서 꺼낸 메시지 수 (프로브 제외)
+    volatile LONG64 postCount;    // 추적된 PostMessage 호출 수
+    volatile LONG64 postFailCount;// 그중 실패한 수
+    // 현재 처리 중인 메시지 (핸들러가 멈춰 있을 때 exe가 표시)
+    volatile LONG curActive;
+    uint32_t curMessage;
+    uint32_t curHwnd;
+    uint32_t curDepth;
+    volatile LONG64 curStartQpc;
+    // 프로브 (exe가 쓰고 DLL이 읽는다)
+    volatile LONG probeId;
+    uint32_t probePad;
+    volatile LONG64 probePostQpc;
+    volatile LONG64 probePostCount;
+};
+
+#pragma pack(pop)
+
+#ifdef __cplusplus
+static_assert(sizeof(MqmRecord) == 80, "MqmRecord must be 80 bytes");
+static_assert(sizeof(MqmHeader) <= MQM_HEADER_BYTES, "MqmHeader too large");
+#endif
+
+#define MQM_SHM_BYTES ((SIZE_T)MQM_HEADER_BYTES + (SIZE_T)MQM_RING_SIZE * sizeof(MqmRecord))
+
+// 이름 규칙: 대상 pid/tid로 정해지므로 DLL이 별도 전달 없이 찾을 수 있다.
+static inline void MqmShmName(wchar_t* buf, size_t cch, DWORD pid, DWORD tid)
+{
+    wsprintfW(buf, L"Local\\mqm_shm_%u_%u", (unsigned)pid, (unsigned)tid);
+    (void)cch;
+}
+// exe가 살아 있는 동안만 존재하는 이벤트. DLL이 exe 종료를 감지하는 데 쓴다.
+static inline void MqmAliveName(wchar_t* buf, size_t cch, DWORD pid, DWORD tid)
+{
+    wsprintfW(buf, L"Local\\mqm_alive_%u_%u", (unsigned)pid, (unsigned)tid);
+    (void)cch;
+}
+
+static inline MqmRecord* MqmRing(MqmHeader* h)
+{
+    return (MqmRecord*)((BYTE*)h + MQM_HEADER_BYTES);
+}

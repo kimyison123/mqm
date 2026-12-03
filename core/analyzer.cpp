@@ -1,0 +1,372 @@
+#include "analyzer.h"
+#include <string.h>
+#include <algorithm>
+
+namespace mqm {
+
+namespace {
+const size_t kBucketCap = 36000;  // 100ms x 36000 = 1시간
+enum { F_BUSY = 0, F_SENT = 1, F_GAP = 2 };
+
+void ClearBucket(Bucket& b)
+{
+    memset(&b, 0, sizeof(b));
+    b.depth = -1;
+}
+}  // namespace
+
+Analyzer::Analyzer()
+    : m_freq(1), m_baseQpc(0), m_baseWall(0), m_thrWaitMs(200), m_thrDurMs(50), m_thrDurTicks(0),
+      m_histCap(0), m_histHead(0), m_histCount(0), m_bucketFirst(0), m_bucketLast(0), m_bucketAny(false),
+      m_trigPending(false), m_trigQpc(0)
+{
+    memset(&m_tot, 0, sizeof(m_tot));
+    m_tot.lastDepth = -1;
+    m_tot.maxDepth = -1;
+    Reset(QpcFreq(), QpcNow(), 0, 1000);
+}
+
+void Analyzer::Reset(int64_t qpcFreq, uint64_t baseQpc, uint64_t baseWallFt, size_t historyCap)
+{
+    AutoLock lk(m_lock);
+    m_freq = qpcFreq > 0 ? qpcFreq : 1;
+    m_baseQpc = baseQpc;
+    m_baseWall = baseWallFt;
+    m_thrDurTicks = (uint64_t)(m_thrDurMs * (double)m_freq / 1000.0);
+    if (historyCap < 1000) historyCap = 1000;
+    m_histCap = historyCap;
+    m_hist.clear();
+    m_hist.resize(m_histCap);
+    m_histHead = 0;
+    m_histCount = 0;
+    m_stats.clear();
+    m_posts.clear();
+    m_buckets.clear();
+    m_buckets.resize(kBucketCap);
+    for (size_t i = 0; i < kBucketCap; i++) ClearBucket(m_buckets[i]);
+    m_bucketFirst = 0;
+    m_bucketLast = 0;
+    m_bucketAny = false;
+    memset(&m_tot, 0, sizeof(m_tot));
+    m_tot.lastDepth = -1;
+    m_tot.maxDepth = -1;
+    m_trigPending = false;
+    m_trigQpc = 0;
+}
+
+void Analyzer::ClearStats()
+{
+    AutoLock lk(m_lock);
+    m_stats.clear();
+    m_posts.clear();
+    uint64_t lost = m_tot.lost;
+    memset(&m_tot, 0, sizeof(m_tot));
+    m_tot.lost = lost;
+    m_tot.lastDepth = -1;
+    m_tot.maxDepth = -1;
+}
+
+void Analyzer::SetThresholds(uint32_t waitMs, double durMs)
+{
+    AutoLock lk(m_lock);
+    m_thrWaitMs = waitMs;
+    m_thrDurMs = durMs;
+    m_thrDurTicks = (uint64_t)(durMs * (double)m_freq / 1000.0);
+}
+
+void Analyzer::GetThresholds(uint32_t& waitMs, double& durMs)
+{
+    AutoLock lk(m_lock);
+    waitMs = m_thrWaitMs;
+    durMs = m_thrDurMs;
+}
+
+uint64_t Analyzer::BucketIndex(uint64_t qpc) const
+{
+    if (qpc <= m_baseQpc) return 0;
+    // (qpc - base) / freq 초 * (1000 / kBucketMs)
+    return (uint64_t)((double)(qpc - m_baseQpc) * (1000.0 / kBucketMs) / (double)m_freq);
+}
+
+Bucket* Analyzer::BucketAt(uint64_t idx)
+{
+    if (!m_bucketAny) {
+        m_bucketAny = true;
+        m_bucketFirst = idx;
+        m_bucketLast = idx;
+        ClearBucket(m_buckets[idx % kBucketCap]);
+        return &m_buckets[idx % kBucketCap];
+    }
+    if (idx > m_bucketLast) {
+        uint64_t gap = idx - m_bucketLast;
+        if (gap >= kBucketCap) {
+            for (size_t i = 0; i < kBucketCap; i++) ClearBucket(m_buckets[i]);
+        } else {
+            for (uint64_t j = m_bucketLast + 1; j <= idx; j++) ClearBucket(m_buckets[j % kBucketCap]);
+        }
+        m_bucketLast = idx;
+        if (m_bucketLast - m_bucketFirst >= kBucketCap) m_bucketFirst = m_bucketLast - kBucketCap + 1;
+    }
+    if (idx < m_bucketFirst) return NULL;
+    return &m_buckets[idx % kBucketCap];
+}
+
+// [startQpc, startQpc + dur) 구간을 걸치는 칸마다 겹친 시간만큼 더한다.
+void Analyzer::AddSpan(uint64_t startQpc, uint64_t dur, int field)
+{
+    if (dur == 0) return;
+    if (startQpc < m_baseQpc) startQpc = m_baseQpc;
+    const double ticksPerBucket = (double)m_freq * kBucketMs / 1000.0;
+    uint64_t endQpc = startQpc + dur;
+    uint64_t b0 = BucketIndex(startQpc);
+    uint64_t b1 = BucketIndex(endQpc);
+    if (b1 - b0 > kBucketCap) b0 = b1 - kBucketCap;
+    BucketAt(b1);  // 범위를 먼저 전진시킨다
+    for (uint64_t b = b0; b <= b1; b++) {
+        double bs = (double)m_baseQpc + (double)b * ticksPerBucket;
+        double be = bs + ticksPerBucket;
+        // windows.h의 min/max 매크로와 부딪히지 않게 직접 비교한다.
+        double s = bs > (double)startQpc ? bs : (double)startQpc;
+        double e = be < (double)endQpc ? be : (double)endQpc;
+        if (e <= s) continue;
+        Bucket* bk = BucketAt(b);
+        if (!bk) continue;
+        uint32_t us = (uint32_t)((e - s) * 1000000.0 / (double)m_freq);
+        if (field == F_BUSY) bk->busyUs += us;
+        else if (field == F_SENT) bk->sentUs += us;
+        else bk->gapUs += us;
+    }
+}
+
+bool Analyzer::IsOver(const MqmRecord& r) const
+{
+    if (r.type == MQM_REC_MSG) return r.waitMs >= m_thrWaitMs || r.dur >= m_thrDurTicks;
+    if (r.type == MQM_REC_SENT || r.type == MQM_REC_GAP) return r.dur >= m_thrDurTicks;
+    if (r.type == MQM_REC_POST) return (r.flags & MQM_F_POSTFAILED) != 0;
+    return false;
+}
+
+void Analyzer::AddOne(const MqmRecord& r)
+{
+    m_tot.records++;
+    if (m_tot.firstQpc == 0) m_tot.firstQpc = r.qpc;
+    if (r.qpc > m_tot.lastQpc) m_tot.lastQpc = r.qpc;
+
+    m_hist[m_histHead] = r;
+    m_histHead = (m_histHead + 1) % m_histCap;
+    if (m_histCount < m_histCap) m_histCount++;
+
+    switch (r.type) {
+    case MQM_REC_MSG:
+    case MQM_REC_SENT:
+    case MQM_REC_GAP: {
+        uint64_t key = ((uint64_t)r.type << 32) | (r.type == MQM_REC_GAP ? 0u : r.message);
+        MsgStat& st = m_stats[key];
+        if (st.count == 0) {
+            st.message = (r.type == MQM_REC_GAP) ? 0 : r.message;
+            st.type = r.type;
+        }
+        st.count++;
+        st.sumDur += r.dur;
+        if (r.dur > st.maxDur) st.maxDur = r.dur;
+        bool over = IsOver(r);
+        if (over) st.over++;
+
+        uint64_t endQpc = r.qpc + r.dur;
+        if (r.type == MQM_REC_MSG) {
+            m_tot.msgCount++;
+            st.sumWait += r.waitMs;
+            if (r.waitMs > st.maxWait) st.maxWait = r.waitMs;
+            if (r.waitMs > m_tot.maxWaitMs) m_tot.maxWaitMs = r.waitMs;
+            if (r.dur > m_tot.maxDur) m_tot.maxDur = r.dur;
+            Bucket* b = BucketAt(BucketIndex(endQpc));
+            if (b) {
+                if (r.waitMs > b->maxWaitMs) b->maxWaitMs = r.waitMs;
+                uint64_t us = (uint64_t)((double)r.dur * 1000000.0 / (double)m_freq);
+                if (us > 0xFFFFFFFFull) us = 0xFFFFFFFFull;
+                if ((uint32_t)us > b->maxDurUs) b->maxDurUs = (uint32_t)us;
+                b->dequeued++;
+            }
+            AddSpan(r.qpc, r.dur, F_BUSY);
+        } else if (r.type == MQM_REC_SENT) {
+            m_tot.sentCount++;
+            // 다른 메시지 처리 도중에 끼어든 것은 그 메시지의 처리 시간에 이미 들어 있다.
+            if (!(r.flags & MQM_F_INHANDLER)) AddSpan(r.qpc, r.dur, F_SENT);
+        } else {
+            m_tot.gapCount++;
+            AddSpan(r.qpc, r.dur, F_GAP);
+        }
+        if (over && r.type != MQM_REC_GAP) {
+            m_tot.overCount++;
+            if (!m_trigPending) {
+                m_trigPending = true;
+                m_trigQpc = endQpc;
+            }
+        }
+        break;
+    }
+    case MQM_REC_POST: {
+        m_tot.postCount++;
+        PostKey k;
+        k.message = r.message;
+        k.tid = r.tid;
+        k.c0 = r.dur;
+        PostStat& ps = m_posts[k];
+        if (ps.count == 0) {
+            ps.message = r.message;
+            ps.tid = r.tid;
+            ps.c0 = r.dur;
+            ps.c1 = r.c1;
+            ps.c2 = r.c2;
+        }
+        ps.count++;
+        if (r.flags & MQM_F_POSTFAILED) { ps.fail++; m_tot.postFail++; }
+        if (r.flags & MQM_F_QUOTA) { ps.quota++; m_tot.postQuota++; }
+        Bucket* b = BucketAt(BucketIndex(r.qpc));
+        if (b) b->posted++;
+        break;
+    }
+    case MQM_REC_PROBE: {
+        m_tot.probeCount++;
+        int32_t depth = r.wParam > 0x7FFFFFFFull ? 0x7FFFFFFF : (int32_t)r.wParam;
+        m_tot.lastDepth = depth;
+        if (depth > m_tot.maxDepth) m_tot.maxDepth = depth;
+        m_tot.lastProbeDelay = r.dur;
+        Bucket* b = BucketAt(BucketIndex(r.qpc));
+        if (b && depth > b->depth) b->depth = depth;
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+void Analyzer::Add(const MqmRecord* recs, size_t n, uint64_t lost)
+{
+    AutoLock lk(m_lock);
+    m_tot.lost += lost;
+    for (size_t i = 0; i < n; i++) AddOne(recs[i]);
+}
+
+void Analyzer::Tick(uint64_t nowQpc)
+{
+    AutoLock lk(m_lock);
+    BucketAt(BucketIndex(nowQpc));
+}
+
+void Analyzer::GetStats(std::vector<MsgStat>& out)
+{
+    AutoLock lk(m_lock);
+    out.clear();
+    out.reserve(m_stats.size());
+    for (std::map<uint64_t, MsgStat>::iterator it = m_stats.begin(); it != m_stats.end(); ++it)
+        out.push_back(it->second);
+}
+
+void Analyzer::GetPostStats(std::vector<PostStat>& out)
+{
+    AutoLock lk(m_lock);
+    out.clear();
+    out.reserve(m_posts.size());
+    for (std::map<PostKey, PostStat>::iterator it = m_posts.begin(); it != m_posts.end(); ++it)
+        out.push_back(it->second);
+}
+
+Totals Analyzer::GetTotals()
+{
+    AutoLock lk(m_lock);
+    return m_tot;
+}
+
+void Analyzer::GetSeries(size_t n, std::vector<Bucket>& out, uint64_t& firstIndex)
+{
+    AutoLock lk(m_lock);
+    out.clear();
+    firstIndex = 0;
+    if (!m_bucketAny || n == 0) return;
+    uint64_t have = m_bucketLast - m_bucketFirst + 1;
+    if (n > have) n = (size_t)have;
+    firstIndex = m_bucketLast - n + 1;
+    out.resize(n);
+    for (size_t i = 0; i < n; i++) out[i] = m_buckets[(firstIndex + i) % kBucketCap];
+}
+
+bool Analyzer::Match(const MqmRecord& r, const LogFilter& f) const
+{
+    if (!(f.typeMask & (1u << r.type))) return false;
+    if (f.byMessage && r.message != f.message) return false;
+    if (f.onlyOver && !IsOver(r)) return false;
+    if (f.minWaitMs && (r.type != MQM_REC_MSG || r.waitMs < f.minWaitMs)) return false;
+    if (f.minDurMs > 0) {
+        if (r.type == MQM_REC_POST) return false;
+        if (TicksToMs(r.dur) < f.minDurMs) return false;
+    }
+    return true;
+}
+
+void Analyzer::CopyHistory(std::vector<MqmRecord>& out, const LogFilter& f, size_t maxRows)
+{
+    AutoLock lk(m_lock);
+    out.clear();
+    if (m_histCount == 0 || maxRows == 0) return;
+    // 최신 것부터 거꾸로 모은 뒤 뒤집는다.
+    for (size_t i = 0; i < m_histCount && out.size() < maxRows; i++) {
+        size_t pos = (m_histHead + m_histCap - 1 - i) % m_histCap;
+        const MqmRecord& r = m_hist[pos];
+        if (Match(r, f)) out.push_back(r);
+    }
+    std::reverse(out.begin(), out.end());
+}
+
+void Analyzer::CopyRange(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MqmRecord>& out)
+{
+    AutoLock lk(m_lock);
+    out.clear();
+    for (size_t i = 0; i < m_histCount; i++) {
+        size_t pos = (m_histHead + m_histCap - m_histCount + i) % m_histCap;
+        const MqmRecord& r = m_hist[pos];
+        if (r.qpc >= qpcFrom && r.qpc <= qpcTo) out.push_back(r);
+    }
+}
+
+void Analyzer::CopyAll(std::vector<MqmRecord>& out)
+{
+    AutoLock lk(m_lock);
+    out.clear();
+    out.reserve(m_histCount);
+    for (size_t i = 0; i < m_histCount; i++) {
+        size_t pos = (m_histHead + m_histCap - m_histCount + i) % m_histCap;
+        out.push_back(m_hist[pos]);
+    }
+}
+
+bool Analyzer::TakeTrigger(uint64_t& qpc)
+{
+    AutoLock lk(m_lock);
+    if (!m_trigPending) return false;
+    m_trigPending = false;
+    qpc = m_trigQpc;
+    return true;
+}
+
+double Analyzer::RelSec(uint64_t qpc) const
+{
+    if (qpc <= m_baseQpc) return 0.0;
+    return (double)(qpc - m_baseQpc) / (double)m_freq;
+}
+
+std::wstring Analyzer::WallTime(uint64_t qpc) const
+{
+    if (m_baseWall == 0) return Fmt(L"%.3f", RelSec(qpc));
+    // FILETIME은 100ns 단위
+    uint64_t ft = m_baseWall + (uint64_t)(RelSec(qpc) * 10000000.0);
+    FILETIME utc, local;
+    utc.dwLowDateTime = (DWORD)(ft & 0xFFFFFFFFu);
+    utc.dwHighDateTime = (DWORD)(ft >> 32);
+    SYSTEMTIME st;
+    if (!FileTimeToLocalFileTime(&utc, &local) || !FileTimeToSystemTime(&local, &st))
+        return Fmt(L"%.3f", RelSec(qpc));
+    return Fmt(L"%02u:%02u:%02u.%03u", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+}
+
+}  // namespace mqm
