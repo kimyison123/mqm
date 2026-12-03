@@ -57,6 +57,21 @@ static void PrintSummary(Monitor& mon)
 
     std::vector<PostStat> posts;
     an.GetPostStats(posts);
+    QueueSnapshot snap;
+    an.GetQueueSnapshot(0, snap);
+    if (snap.atQpc != 0) {
+        Out(Fmt(L"\n== 큐 내용 (%ls 기준, 합계 %ls건%ls) ==\n", an.WallTime(snap.atQpc).c_str(),
+                FmtCount(snap.total).c_str(),
+                snap.liveKnown ? Fmt(L", 마지막 시점 추정 %ls건", FmtCount((uint64_t)snap.liveTotal).c_str()).c_str() : L""));
+        for (size_t i = 0; i < snap.items.size() && i < 10; i++) {
+            const QueueItem& q = snap.items[i];
+            double oldest = q.count ? an.TicksToMs(snap.atQpc - q.oldestPostQpc) : 0.0;
+            Out(Fmt(L"%-28ls %8ls건  가장 오래 기다린 것 %8.0f ms  마지막 시점 추정 %ls\n", MsgName(q.message).c_str(),
+                    FmtCount(q.count).c_str(), oldest,
+                    snap.liveKnown ? FmtCount((uint64_t)q.liveCount).c_str() : L"-"));
+        }
+    }
+
     if (!posts.empty()) {
         std::sort(posts.begin(), posts.end(), ByCount);
         Out(L"\n== 송신자별 집계 (건수순) ==\n");

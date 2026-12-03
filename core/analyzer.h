@@ -57,6 +57,22 @@ struct Totals {
     uint64_t firstQpc, lastQpc;
 };
 
+// 어떤 시각에 큐에 쌓여 있던 메시지 (메시지 ID별)
+struct QueueItem {
+    uint32_t message;
+    uint32_t count;          // 기준 시각에 큐에 있던 수
+    uint64_t oldestPostQpc;  // 그중 가장 먼저 보낸 것의 시각
+    int64_t  liveCount;      // 지금 큐에 있다고 추정한 수 (post 추적 기준)
+};
+
+struct QueueSnapshot {
+    uint64_t atQpc;          // 기준 시각 (0 = 아직 알 수 없음)
+    uint32_t total;          // 기준 시각에 큐에 있던 전체 수
+    bool     liveKnown;      // post 추적 기록이 있어 '지금' 값을 추정할 수 있다
+    int64_t  liveTotal;
+    std::vector<QueueItem> items;  // 건수가 많은 순
+};
+
 struct LogFilter {
     bool     byMessage;
     uint32_t message;
@@ -88,6 +104,9 @@ public:
     Totals GetTotals();
     // 다른 방법으로 알아낸 큐 깊이를 기록한다 (예: 큐가 가득 차 프로브를 넣지 못했을 때).
     void NoteDepth(uint64_t qpc, int32_t depth);
+    // atQpc 시각에 큐에 쌓여 있던 메시지를 종류별로 센다. 0이면 알 수 있는 가장 최근 시각.
+    // 큐에서 꺼낸 뒤에야 "언제 보냈는지"를 알 수 있으므로, 기준 시각은 현재보다 큐 대기 시간만큼 늦다.
+    void GetQueueSnapshot(uint64_t atQpc, QueueSnapshot& out);
     // 마지막 n칸. firstIndex는 out[0]의 칸 번호 (시각 = firstIndex * 100ms)
     void GetSeries(size_t n, std::vector<Bucket>& out, uint64_t& firstIndex);
     // 필터에 맞는 최근 maxRows건 (시간순)
@@ -114,6 +133,7 @@ private:
     void AddSpan(uint64_t startQpc, uint64_t dur, int field);
     void AddOne(const MqmRecord& r);
     void SetDepth(uint64_t qpc, int32_t depth);
+    uint64_t PostQpc(const MqmRecord& r) const;  // 메시지를 보낸 시각 (추정)
 
     CsLock   m_lock;
     int64_t  m_freq;
@@ -123,6 +143,8 @@ private:
     double   m_thrDurMs;
     uint64_t m_thrDurTicks;
 
+    std::map<uint32_t, int64_t> m_liveBal;  // 추적된 post 수 - 꺼낸 수 (메시지별, 0 아래로 내려가지 않음)
+    uint64_t m_liveStartQpc;                // 첫 post 기록의 시각 (0 = post 추적 기록 없음)
     std::deque<uint64_t> m_dqTimes;  // 최근에 큐에서 꺼낸 posted 메시지의 시각 (큐 깊이 계산용)
 
     std::vector<MqmRecord> m_hist;

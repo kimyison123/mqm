@@ -38,7 +38,7 @@ foreach ($bits in 64, 32) {
         if ($case.exe -eq "mqmdemo") {
             # 데모는 창이 둘이다. 메시지를 받는 "대상 창"의 스레드에 붙어야 한다.
             $procId = 0
-            $tid = [SmokeWin]::GetWindowThreadProcessId([SmokeWin]::FindWindow("MqmDemoTarget", $null), [ref]$procId)
+            $tid = [SmokeWin]::GetWindowThreadProcessId([SmokeWin]::FindWindow("MqmDemoTarget", [NullString]::Value), [ref]$procId)
             Write-Host "대상 창 스레드: $tid"
             $attachArgs += $tid
         }

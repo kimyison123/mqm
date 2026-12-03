@@ -26,6 +26,7 @@
 #define IDC_LIST_STATS          2004
 #define IDC_LIST_LOG            2005
 #define IDC_LIST_POST           2006
+#define IDC_LIST_QUEUE          2007
 
 // 명령
 #define ID_FILE_ATTACH          32771

@@ -1,4 +1,4 @@
-// MainFrm.h - 메인 창: 상태 표시줄 + 그래프 + 탭(집계 / 로그 / 송신자)
+// MainFrm.h - 메인 창: 상태 표시줄 + 그래프 + 탭(집계 / 큐 내용 / 로그 / 송신자)
 #pragma once
 
 #include "GraphWnd.h"
@@ -64,6 +64,8 @@ protected:
     afx_msg void OnGetDispInfoStats(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnGetDispInfoLog(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnGetDispInfoPost(NMHDR* pNMHDR, LRESULT* pResult);
+    afx_msg void OnGetDispInfoQueue(NMHDR* pNMHDR, LRESULT* pResult);
+    afx_msg void OnDblClkQueue(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnColumnClickStats(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnColumnClickPost(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnDblClkStats(NMHDR* pNMHDR, LRESULT* pResult);
@@ -96,6 +98,8 @@ private:
     void RefreshStats(bool force);
     void RefreshLog(bool force, bool full);
     void RefreshPosts(bool force);
+    void RefreshQueue(bool force);
+    void RefreshCurrentTab(bool force);
     void RefreshAll(bool force);
     void ShowTab(int tab);
     void SetMessageFilter(uint32_t message);
@@ -103,6 +107,7 @@ private:
     std::wstring StatText(const StatRow& row, int col);
     std::wstring LogText(const MqmRecord& r, int col);
     std::wstring PostText(const mqm::PostStat& p, int col);
+    std::wstring QueueText(size_t row, int col);
     void SortStats();
     void SortPosts();
 
@@ -114,7 +119,7 @@ private:
     CStatic   m_info;
     CGraphWnd m_graph;
     CTabCtrl  m_tab;
-    CListCtrl m_listStats, m_listLog, m_listPost;
+    CListCtrl m_listStats, m_listLog, m_listPost, m_listQueue;
     int       m_curTab;
     UINT      m_tick;
     CString   m_infoText;
@@ -137,6 +142,11 @@ private:
     bool      m_showPost, m_showProbe;
     bool      m_followLog;  // 실시간 갱신 (끄면 현재 내용에 고정)
     bool      m_logDirty;
+
+    // 큐 내용 탭 (0번 행은 합계)
+    mqm::QueueSnapshot m_queue;
+    uint64_t  m_queueAtQpc;  // 0 = 알 수 있는 가장 최근 시각을 따라감
+    bool      m_queueDirty;
 
     // 송신자 탭
     std::vector<mqm::PostStat> m_posts;

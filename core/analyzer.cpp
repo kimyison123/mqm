@@ -31,7 +31,7 @@ void ClearBucket(Bucket& b)
 
 Analyzer::Analyzer()
     : m_freq(1), m_baseQpc(0), m_baseWall(0), m_thrWaitMs(200), m_thrDurMs(50), m_thrDurTicks(0),
-      m_histCap(0), m_histHead(0), m_histCount(0), m_bucketFirst(0), m_bucketLast(0), m_bucketAny(false),
+      m_liveStartQpc(0), m_histCap(0), m_histHead(0), m_histCount(0), m_bucketFirst(0), m_bucketLast(0), m_bucketAny(false),
       m_trigPending(false), m_trigQpc(0)
 {
     memset(&m_tot, 0, sizeof(m_tot));
@@ -54,6 +54,8 @@ void Analyzer::Reset(int64_t qpcFreq, uint64_t baseQpc, uint64_t baseWallFt, siz
     m_histHead = 0;
     m_histCount = 0;
     m_dqTimes.clear();
+    m_liveBal.clear();
+    m_liveStartQpc = 0;
     m_stats.clear();
     m_posts.clear();
     m_buckets.clear();
@@ -209,9 +211,12 @@ void Analyzer::AddOne(const MqmRecord& r)
             // 프로브가 돌아오지 못할 때도 깊이를 알 수 있다. MSG.time은 약 16ms 단위이므로 그만큼 빼서
             // 실제보다 크게 나오지 않게 한다.
             if (IsQueuedPost(r.message)) {
-                uint32_t wait = r.waitMs > kTimeSlackMs ? r.waitMs - kTimeSlackMs : 0;
-                uint64_t back = (uint64_t)wait * (uint64_t)m_freq / 1000;
-                uint64_t postQpc = r.qpc > back ? r.qpc - back : 0;
+                uint64_t postQpc = PostQpc(r);
+                // post 추적을 시작한 뒤에 보낸 메시지라면 "지금 큐에 있는 수"에서 뺀다.
+                if (m_liveStartQpc != 0 && postQpc >= m_liveStartQpc) {
+                    std::map<uint32_t, int64_t>::iterator it = m_liveBal.find(r.message);
+                    if (it != m_liveBal.end() && it->second > 0) it->second--;
+                }
                 size_t ahead = (size_t)(m_dqTimes.end() - std::upper_bound(m_dqTimes.begin(), m_dqTimes.end(), postQpc));
                 SetDepth(postQpc, ahead > 0x7FFFFFFFu ? 0x7FFFFFFF : (int32_t)ahead);
                 m_dqTimes.push_back(r.qpc);
@@ -250,6 +255,10 @@ void Analyzer::AddOne(const MqmRecord& r)
         }
         ps.count++;
         if (r.flags & MQM_F_POSTFAILED) { ps.fail++; m_tot.postFail++; }
+        else {
+            if (m_liveStartQpc == 0) m_liveStartQpc = r.qpc;
+            m_liveBal[r.message]++;
+        }
         if (r.flags & MQM_F_QUOTA) { ps.quota++; m_tot.postQuota++; }
         Bucket* b = BucketAt(BucketIndex(r.qpc));
         if (b) b->posted++;
@@ -265,6 +274,81 @@ void Analyzer::AddOne(const MqmRecord& r)
     default:
         break;
     }
+}
+
+uint64_t Analyzer::PostQpc(const MqmRecord& r) const
+{
+    uint32_t wait = r.waitMs > kTimeSlackMs ? r.waitMs - kTimeSlackMs : 0;
+    uint64_t back = (uint64_t)wait * (uint64_t)m_freq / 1000;
+    return r.qpc > back ? r.qpc - back : 0;
+}
+
+void Analyzer::GetQueueSnapshot(uint64_t atQpc, QueueSnapshot& out)
+{
+    AutoLock lk(m_lock);
+    out.atQpc = 0;
+    out.total = 0;
+    out.liveKnown = m_liveStartQpc != 0;
+    out.liveTotal = 0;
+    out.items.clear();
+
+    std::map<uint32_t, QueueItem> agg;
+
+    // posted 큐는 들어온 순서대로 나가므로, 가장 최근에 꺼낸 메시지를 보낸 시각까지는 그때 큐에 있던
+    // 메시지가 모두 이미 꺼내져 기록에 있다. 그 시각이 알 수 있는 가장 최근 시각이다.
+    uint64_t frontier = 0;
+    bool found = false;
+    for (size_t i = 0; i < m_histCount && !found; i++) {
+        size_t pos = (m_histHead + m_histCap - 1 - i) % m_histCap;
+        const MqmRecord& r = m_hist[pos];
+        if (r.type == MQM_REC_MSG && IsQueuedPost(r.message)) {
+            frontier = PostQpc(r);
+            found = true;
+        }
+    }
+    if (found) {
+        uint64_t at = (atQpc == 0 || atQpc > frontier) ? frontier : atQpc;
+        out.atQpc = at;
+        // 기준 시각보다 늦게 꺼냈고 그 전에 보낸 메시지가 그때 큐에 있던 것이다.
+        for (size_t i = 0; i < m_histCount; i++) {
+            size_t pos = (m_histHead + m_histCap - 1 - i) % m_histCap;
+            const MqmRecord& r = m_hist[pos];
+            if (r.type != MQM_REC_MSG) continue;
+            if (r.qpc <= at) break;  // 꺼낸 순서대로 기록되므로 더 볼 필요가 없다
+            if (!IsQueuedPost(r.message)) continue;
+            uint64_t posted = PostQpc(r);
+            if (posted > at) continue;
+            QueueItem& q = agg[r.message];
+            if (q.count == 0) {
+                q.message = r.message;
+                q.oldestPostQpc = posted;
+                q.liveCount = 0;
+            }
+            q.count++;
+            if (posted < q.oldestPostQpc) q.oldestPostQpc = posted;
+            out.total++;
+        }
+    }
+
+    for (std::map<uint32_t, int64_t>::const_iterator it = m_liveBal.begin(); it != m_liveBal.end(); ++it) {
+        if (it->second <= 0) continue;
+        QueueItem& q = agg[it->first];
+        if (q.count == 0 && q.liveCount == 0) {
+            q.message = it->first;
+            q.oldestPostQpc = 0;
+        }
+        q.liveCount = it->second;
+        out.liveTotal += it->second;
+    }
+
+    out.items.reserve(agg.size());
+    for (std::map<uint32_t, QueueItem>::const_iterator it = agg.begin(); it != agg.end(); ++it)
+        out.items.push_back(it->second);
+    std::sort(out.items.begin(), out.items.end(), [](const QueueItem& a, const QueueItem& b) {
+        if (a.count != b.count) return a.count > b.count;
+        if (a.liveCount != b.liveCount) return a.liveCount > b.liveCount;
+        return a.message < b.message;
+    });
 }
 
 void Analyzer::SetDepth(uint64_t qpc, int32_t depth)

@@ -75,7 +75,7 @@ Wait-Window $demo | Out-Null
 $ctrlWnd = [IntPtr]::Zero; $targetWnd = [IntPtr]::Zero
 for ($i = 0; $i -lt 50 -and ($ctrlWnd -eq [IntPtr]::Zero -or $targetWnd -eq [IntPtr]::Zero); $i++) {
     $ctrlWnd = [Win]::FindWindow("#32770", "mqm 데모 - 조작판")
-    $targetWnd = [Win]::FindWindow("MqmDemoTarget", $null)
+    $targetWnd = [Win]::FindWindow("MqmDemoTarget", [NullString]::Value)
     Start-Sleep -Milliseconds 100
 }
 if ($targetWnd -eq [IntPtr]::Zero) { throw "데모의 대상 창을 찾지 못함" }
@@ -92,7 +92,7 @@ $pidOut = 0
 $tid = [Win]::GetWindowThreadProcessId($targetWnd, [ref]$pidOut)
 Write-Host "데모 pid $($demo.Id), 대상 스레드 $tid"
 
-$mqm = Start-Process -FilePath "$Bin\mqm64.exe" -ArgumentList "/attach", $demo.Id, $tid -PassThru
+$mqm = Start-Process -FilePath "$Bin\mqm64.exe" -ArgumentList "/attach", $demo.Id, $tid, "/tab", "1" -PassThru
 $mqmWnd = Wait-Window $mqm
 $screenW = [Win]::GetSystemMetrics(0); $screenH = [Win]::GetSystemMetrics(1)
 if ($screenW - $ctrlW -ge 800) { [Win]::MoveWindow($mqmWnd, $ctrlW, 0, $screenW - $ctrlW, $screenH - 60, $true) | Out-Null }
