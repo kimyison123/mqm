@@ -1,7 +1,7 @@
 // mqmcli - 콘솔용 모니터. GUI 없이 연결해서 초 단위 요약과 최종 집계를 출력한다.
 //
 //   mqmcli list
-//   mqmcli attach <pid> [tid] [--sec N] [--post] [--sent] [--sysloops] [--nosample] [--noprobe]
+//   mqmcli attach <pid> [tid] [--sec N] [--post] [--sent] [--sysloops] [--nosample] [--noprobe] [--queue]
 //                              [--thr-wait ms] [--thr-dur ms] [--save 파일] [--nocapture]
 //   mqmcli load <파일>
 #include <windows.h>
@@ -205,9 +205,11 @@ static int CmdAttach(int argc, wchar_t** argv)
     int sec = 10;
     MonitorConfig cfg;
     std::wstring savePath;
+    bool showQueue = false;
     for (int i = 2; i < argc; i++) {
         std::wstring a = argv[i];
         if (a == L"--sec" && i + 1 < argc) sec = _wtoi(argv[++i]);
+        else if (a == L"--queue") showQueue = true;
         else if (a == L"--post") cfg.opt.postTrace = true;
         else if (a == L"--sent") cfg.opt.sent = true;
         else if (a == L"--nosent") cfg.opt.sent = false;
@@ -288,6 +290,26 @@ static int CmdAttach(int argc, wchar_t** argv)
         Out(Fmt(L"%3d %8u %7u %13u %13ls %5.1f %6.1f %4.1f %7ls  %ls\n", s + 1, dq, posted, maxWait,
                 FmtMs(maxDur / 1000.0).c_str(), busy * 100.0 / window, sent * 100.0 / window,
                 gap * 100.0 / window, depthText.c_str(), cur.c_str()));
+        if (showQueue) {
+            // 큐 내용 추정값을 실제 값과 견주어 볼 수 있게 초마다 찍는다.
+            QueueSnapshot q;
+            mon.Data().GetQueueSnapshot(0, q);
+            SYSTEMTIME lt;
+            GetLocalTime(&lt);
+            std::wstring line = Fmt(L"    [큐] %02d:%02d:%02d.%03d  ", lt.wHour, lt.wMinute, lt.wSecond, lt.wMilliseconds);
+            if (q.atQpc == 0) {
+                line += L"아직 알 수 없음";
+            } else {
+                uint64_t nowQ = QpcNow();
+                line += Fmt(L"기준 %.1f초 전 합계 %u", nowQ > q.atQpc ? mon.Data().TicksToMs(nowQ - q.atQpc) / 1000.0 : 0.0,
+                            q.total);
+                if (q.liveKnown) line += Fmt(L" / 지금 추정 %lld", (long long)q.liveTotal);
+                for (size_t i = 0; i < q.items.size() && i < 4; i++)
+                    line += Fmt(L"  [%ls %u/%lld]", MsgName(q.items[i].message).c_str(), q.items[i].count,
+                                (long long)q.items[i].liveCount);
+            }
+            Out(line + L"\n");
+        }
         if (st.targetExited) break;
     }
 
@@ -319,7 +341,7 @@ int main()
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv || argc < 2) {
-        Out(L"사용법:\n  mqmcli list\n  mqmcli attach <pid> [tid] [--sec N] [--post] [--sent] [--sysloops] [--nosample] [--noprobe]\n"
+        Out(L"사용법:\n  mqmcli list\n  mqmcli attach <pid> [tid] [--sec N] [--post] [--sent] [--sysloops] [--nosample] [--noprobe] [--queue]\n"
             L"                [--thr-wait ms] [--thr-dur ms] [--save 파일] [--nocapture]\n  mqmcli load <파일>\n");
         return 2;
     }

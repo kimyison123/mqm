@@ -8,6 +8,8 @@
 //     idle     : 메시지와 무관하게 펌프 밖에서 시간을 씀 (PeekMessage 루프 사이 150ms)
 //     overflow : 큐 한도(10,000)를 넘겨 post
 //     bench    : 메시지 1건당 비용을 잰다 (mqm을 붙였을 때의 부담 측정용). 세 번째 인자 = 결과 파일
+//     jam      : 처리(건당 1ms)보다 빨리 서로 다른 메시지 셋을 계속 post해 큐가 한도까지 밀린다.
+//                세 번째 인자 = 실제로 큐에 밀린 수를 0.2초마다 적을 파일 (mqm의 추정값과 비교용)
 //     mix      : flood + slow + sent
 //   시나리오를 주지 않으면 메뉴에서 고른다. 초를 주면 그 시간 뒤에 스스로 끝난다.
 #include <windows.h>
@@ -19,6 +21,7 @@
 #define WM_SLOW     (WM_APP + 2)
 #define WM_SENT     (WM_APP + 3)
 #define WM_OVERFLOW (WM_APP + 4)
+#define WM_JAM      (WM_APP + 5)   // +5, +6, +7 세 가지를 4:2:1로 보낸다
 #define WM_BENCH    (WM_APP + 8)   // post로 보내는 벤치마크 메시지
 #define WM_BENCH2   (WM_APP + 9)   // 같은 스레드에서 SendMessage로 보내는 벤치마크 메시지
 
@@ -30,6 +33,8 @@ static volatile LONG g_flood, g_slow, g_sent, g_idle, g_quit;
 static volatile LONG g_nFlood, g_nSlow, g_nSent, g_nOverflow, g_nPostFail;
 static LARGE_INTEGER g_freq;
 static double g_sentMs = 30.0;
+static volatile LONG g_jam, g_jamPosted[3], g_jamDone[3], g_jamFail;
+static wchar_t g_jamFile[MAX_PATH];
 
 static void Spin(double ms)  // CPU를 쓰면서 지정한 시간만큼 머문다
 {
@@ -71,6 +76,44 @@ static DWORD WINAPI SentThread(LPVOID)
         if (g_sent) SendMessageTimeoutW(g_hwnd, WM_SENT, 0, 0, SMTO_NORMAL, 2000, NULL);
         Sleep(20);
     }
+    return 0;
+}
+
+// 처리 속도(초당 1,000건)의 세 배로 post한다.
+static DWORD WINAPI JamThread(LPVOID)
+{
+    static const int kind[7] = { 0, 0, 0, 0, 1, 1, 2 };
+    int n = 0;
+    while (!g_quit) {
+        for (int i = 0; i < 30 && !g_quit; i++, n++) {
+            int k = kind[n % 7];
+            if (PostMessageW(g_hwnd, WM_JAM + k, 0, 0)) InterlockedIncrement(&g_jamPosted[k]);
+            else InterlockedIncrement(&g_jamFail);
+        }
+        Sleep(10);
+    }
+    return 0;
+}
+
+// 실제로 큐에 밀려 있는 수(보낸 수 - 처리한 수)를 시각과 함께 파일에 적는다.
+static DWORD WINAPI JamLogThread(LPVOID)
+{
+    HANDLE out = CreateFileW(g_jamFile, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (out == INVALID_HANDLE_VALUE) return 0;
+    while (!g_quit) {
+        SYSTEMTIME st;
+        GetLocalTime(&st);
+        LONG q[3];
+        for (int k = 0; k < 3; k++) q[k] = g_jamPosted[k] - g_jamDone[k];
+        char line[200];
+        int n = wsprintfA(line, "%02d:%02d:%02d.%03d total=%d a5=%d a6=%d a7=%d fail=%d\r\n", st.wHour, st.wMinute,
+                          st.wSecond, st.wMilliseconds, (int)(q[0] + q[1] + q[2]), (int)q[0], (int)q[1], (int)q[2],
+                          (int)g_jamFail);
+        DWORD done = 0;
+        WriteFile(out, line, (DWORD)n, &done, NULL);
+        Sleep(200);
+    }
+    CloseHandle(out);
     return 0;
 }
 
@@ -159,6 +202,12 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_SENT:
         Spin(g_sentMs);
         InterlockedIncrement(&g_nSent);
+        return 0;
+    case WM_JAM:
+    case WM_JAM + 1:
+    case WM_JAM + 2:
+        Spin(1.0);
+        InterlockedIncrement(&g_jamDone[msg - WM_JAM]);
         return 0;
     case WM_OVERFLOW:
         Spin(0.05);
@@ -253,6 +302,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
         return RunBench(argc >= 4 ? argv[3] : L"bench.txt");
     }
     SetTimer(g_hwnd, TIMER_PAINT, 500, NULL);
+    if (!lstrcmpiW(scenario, L"jam")) {
+        lstrcpynW(g_jamFile, argc >= 4 ? argv[3] : L"jam.txt", MAX_PATH);
+        CloseHandle(CreateThread(NULL, 0, JamLogThread, NULL, 0, NULL));
+        CloseHandle(CreateThread(NULL, 0, JamThread, NULL, 0, NULL));
+    }
 
     HANDLE th[3];
     th[0] = CreateThread(NULL, 0, FloodThread, NULL, 0, NULL);
