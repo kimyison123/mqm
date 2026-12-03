@@ -37,9 +37,15 @@ foreach ($bits in 64, 32) {
         $attachArgs = @("attach", $target.Id)
         if ($case.exe -eq "mqmdemo") {
             # 데모는 창이 둘이다. 메시지를 받는 "대상 창"의 스레드에 붙어야 한다.
+            # 창이 뜨는 데 걸리는 시간은 일정하지 않으므로 나타날 때까지 기다린다.
             $procId = 0
-            $tid = [SmokeWin]::GetWindowThreadProcessId([SmokeWin]::FindWindow("MqmDemoTarget", [NullString]::Value), [ref]$procId)
-            Write-Host "대상 창 스레드: $tid"
+            $tid = 0
+            for ($i = 0; $i -lt 100 -and $tid -eq 0; $i++) {
+                $wnd = [SmokeWin]::FindWindow("MqmDemoTarget", [NullString]::Value)
+                if ($wnd -ne [IntPtr]::Zero) { $tid = [SmokeWin]::GetWindowThreadProcessId($wnd, [ref]$procId) }
+                if ($tid -eq 0) { Start-Sleep -Milliseconds 100 }
+            }
+            Write-Host "대상 창 스레드: $tid (데모 실행 중: $(-not $target.HasExited))"
             $attachArgs += $tid
         }
         $out = & "$Bin\mqmcli$bits.exe" @attachArgs --sec 5 --post --nocapture 2>&1 | Out-String
