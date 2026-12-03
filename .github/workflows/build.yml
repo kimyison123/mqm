@@ -46,6 +46,11 @@ jobs:
         shell: pwsh
         run: ./tools/dev/smoke.ps1 -Bin bin\Release
 
+      - name: 부담 측정
+        shell: pwsh
+        continue-on-error: true
+        run: ./tools/dev/bench.ps1 -Bin bin\Release
+
       - name: 화면 캡처
         shell: pwsh
         continue-on-error: true

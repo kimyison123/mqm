@@ -6,6 +6,7 @@
 //     sent     : 워커 스레드가 SendMessage(WM_APP+3), 핸들러가 30ms 걸림
 //     idle     : 메시지와 무관하게 펌프 밖에서 시간을 씀 (PeekMessage 루프 사이 150ms)
 //     overflow : 큐 한도(10,000)를 넘겨 post
+//     bench    : 메시지 1건당 비용을 잰다 (mqm을 붙였을 때의 부담 측정용). 세 번째 인자 = 결과 파일
 //     mix      : flood + slow + sent
 //   시나리오를 주지 않으면 메뉴에서 고른다. 초를 주면 그 시간 뒤에 스스로 끝난다.
 #include <windows.h>
@@ -17,6 +18,8 @@
 #define WM_SLOW     (WM_APP + 2)
 #define WM_SENT     (WM_APP + 3)
 #define WM_OVERFLOW (WM_APP + 4)
+#define WM_BENCH    (WM_APP + 8)   // post로 보내는 벤치마크 메시지
+#define WM_BENCH2   (WM_APP + 9)   // 같은 스레드에서 SendMessage로 보내는 벤치마크 메시지
 
 enum { ID_FLOOD = 101, ID_SLOW, ID_SENT, ID_IDLE, ID_OVERFLOW, ID_STOP, ID_EXIT };
 #define TIMER_PAINT 2
@@ -84,9 +87,65 @@ static void PostOverflow()
     }
 }
 
+static int g_benchSeen;
+
+static double NowUs()
+{
+    static LARGE_INTEGER freq;
+    LARGE_INTEGER now;
+    if (!freq.QuadPart) QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&now);
+    return (double)now.QuadPart * 1000000.0 / (double)freq.QuadPart;
+}
+
+// 벤치마크: 한 바퀴마다 (1) PostMessage 호출 (2) 그 메시지를 꺼내 처리 (3) 같은 스레드 SendMessage의
+// 1건당 시간을 재서 파일에 한 줄씩 쓴다. 처리기는 아무 일도 하지 않으므로 값은 거의 전부 Windows와 훅의 몫이다.
+static int RunBench(const wchar_t* outPath)
+{
+    const int kPosts = 5000, kSends = 20000;
+    HANDLE out = CreateFileW(outPath, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    double start = NowUs();
+    MSG msg;
+    for (;;) {
+        double t0 = NowUs();
+        for (int i = 0; i < kPosts; i++) PostMessageW(g_hwnd, WM_BENCH, 0, 0);
+        double t1 = NowUs();
+        g_benchSeen = 0;
+        while (g_benchSeen < kPosts) {
+            if (GetMessageW(&msg, NULL, 0, 0) <= 0) return 0;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        double t2 = NowUs();
+        for (int i = 0; i < kSends; i++) SendMessageW(g_hwnd, WM_BENCH2, 0, 0);
+        double t3 = NowUs();
+
+        if (out != INVALID_HANDLE_VALUE) {
+            char line[160];
+            int n = wsprintfA(line, "t=%d post=%d pump=%d send=%d\r\n", (int)((t0 - start) / 1000.0),
+                              (int)((t1 - t0) * 1000.0 / kPosts), (int)((t2 - t1) * 1000.0 / kPosts),
+                              (int)((t3 - t2) * 1000.0 / kSends));
+            DWORD done = 0;
+            WriteFile(out, line, (DWORD)n, &done, NULL);
+        }
+        // 한 바퀴 사이에는 평소처럼 메시지를 기다린다 (타이머가 깨운다).
+        double until = NowUs() + 100000.0;
+        while (NowUs() < until) {
+            if (GetMessageW(&msg, NULL, 0, 0) <= 0) return 0;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
 static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
+    case WM_BENCH:
+        g_benchSeen++;
+        return 0;
+    case WM_BENCH2:
+        return 0;
     case WM_FLOOD:
         Spin(0.2);
         InterlockedIncrement(&g_nFlood);
@@ -183,6 +242,10 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
     if (!lstrcmpiW(scenario, L"idle")) g_idle = 1;
     bool overflow = !lstrcmpiW(scenario, L"overflow");
     if (seconds > 0) CloseHandle(CreateThread(NULL, 0, ExitThread_, (LPVOID)(UINT_PTR)seconds, 0, NULL));
+    if (!lstrcmpiW(scenario, L"bench")) {
+        SetTimer(g_hwnd, TIMER_PAINT, 50, NULL);
+        return RunBench(argc >= 4 ? argv[3] : L"bench.txt");
+    }
     SetTimer(g_hwnd, TIMER_PAINT, 500, NULL);
 
     HANDLE th[3];
