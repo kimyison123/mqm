@@ -19,6 +19,7 @@ struct LogData {
     std::vector<ModuleInfo> modules;
     std::vector<std::pair<uint64_t, std::wstring> > symbols;  // 호출 주소 -> 표시 문자열
     std::vector<std::pair<uint32_t, std::wstring> > names;    // 메시지 ID -> 이름
+    SourceList sources;                                       // 호출 주소 -> 소스 위치
 
     LogData() : qpcFreq(1), baseQpc(0), baseWall(0), pid(0), tid(0), bits(0), thrWaitMs(0), thrDurMs(0) {}
 };

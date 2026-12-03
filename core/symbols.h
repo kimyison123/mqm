@@ -12,6 +12,16 @@ struct ModuleInfo {
     std::wstring name;
 };
 
+// 호출 주소의 소스 위치 (대상의 .pdb에 줄 정보가 있을 때만 알 수 있다)
+struct SourceLoc {
+    std::wstring file;   // .pdb에 적힌 전체 경로 (빌드한 PC 기준)
+    uint32_t line;       // 호출한 줄 (1부터)
+    uint32_t funcFirst;  // 그 함수의 첫 줄과 마지막 줄 (모르면 0)
+    uint32_t funcLast;
+    SourceLoc() : line(0), funcFirst(0), funcLast(0) {}
+};
+typedef std::vector<std::pair<uint64_t, SourceLoc> > SourceList;
+
 class SymbolResolver {
 public:
     SymbolResolver();
@@ -23,10 +33,13 @@ public:
     void Detach();
     // 파일에서 읽은 모듈 표와 변환 결과를 넣는다.
     void SetOffline(const std::vector<ModuleInfo>& mods,
-                    const std::vector<std::pair<uint64_t, std::wstring> >& syms);
+                    const std::vector<std::pair<uint64_t, std::wstring> >& syms, const SourceList& sources);
     void Clear();
 
     std::wstring Resolve(uint64_t addr);
+    // 소스 위치를 알면 true.
+    bool GetSource(uint64_t addr, SourceLoc& out);
+    void GetSources(SourceList& out);
     void GetModules(std::vector<ModuleInfo>& out);
     void GetResolved(std::vector<std::pair<uint64_t, std::wstring> >& out);
 
@@ -41,6 +54,7 @@ private:
     DWORD  m_lastRefresh;
     std::vector<ModuleInfo> m_modules;
     std::map<uint64_t, std::wstring> m_cache;
+    std::map<uint64_t, SourceLoc> m_src;
 };
 
 }  // namespace mqm

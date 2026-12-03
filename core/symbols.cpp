@@ -24,6 +24,7 @@ void SymbolResolver::AttachLive(HANDLE hProcess)
     Detach();
     AutoLock lk(m_lock);
     m_cache.clear();
+    m_src.clear();
     m_modules.clear();
     m_dbgTried = false;
     m_dbgOk = false;
@@ -49,13 +50,15 @@ void SymbolResolver::Detach()
 }
 
 void SymbolResolver::SetOffline(const std::vector<ModuleInfo>& mods,
-                                const std::vector<std::pair<uint64_t, std::wstring> >& syms)
+                                const std::vector<std::pair<uint64_t, std::wstring> >& syms, const SourceList& sources)
 {
     Detach();
     AutoLock lk(m_lock);
     m_modules = mods;
     m_cache.clear();
+    m_src.clear();
     for (size_t i = 0; i < syms.size(); i++) m_cache[syms[i].first] = syms[i].second;
+    for (size_t i = 0; i < sources.size(); i++) m_src[sources[i].first] = sources[i].second;
 }
 
 void SymbolResolver::Clear()
@@ -64,6 +67,7 @@ void SymbolResolver::Clear()
     AutoLock lk(m_lock);
     m_modules.clear();
     m_cache.clear();
+    m_src.clear();
 }
 
 // 잠금을 잡은 상태에서 호출한다.
@@ -149,11 +153,32 @@ std::wstring SymbolResolver::Resolve(uint64_t addr)
             memset(&line, 0, sizeof(line));
             line.SizeOfStruct = sizeof(line);
             DWORD ldisp = 0;
-            if (SymGetLineFromAddrW64(m_hProcess, (DWORD64)addr, &ldisp, &line) && line.FileName) {
-                std::wstring file = line.FileName;
+            // 기록된 주소는 호출 다음 명령(돌아올 주소)이다. 호출한 줄을 얻으려면 한 바이트 앞을 찾는다.
+            if (SymGetLineFromAddrW64(m_hProcess, (DWORD64)addr - 1, &ldisp, &line) && line.FileName) {
+                SourceLoc loc;
+                loc.file = line.FileName;  // DbgHelp가 다음 호출에서 버퍼를 다시 쓰므로 바로 복사한다
+                loc.line = (uint32_t)line.LineNumber;
+                std::wstring file = loc.file;
                 size_t slash = file.find_last_of(L"\\/");
                 if (slash != std::wstring::npos) file = file.substr(slash + 1);
-                text += Fmt(L" (%ls:%u)", file.c_str(), (unsigned)line.LineNumber);
+                text += Fmt(L" (%ls:%u)", file.c_str(), (unsigned)loc.line);
+
+                // 함수의 범위 (같은 파일 안에 있을 때만)
+                if (u.info.Size > 0) {
+                    IMAGEHLP_LINEW64 fl;
+                    memset(&fl, 0, sizeof(fl));
+                    fl.SizeOfStruct = sizeof(fl);
+                    if (SymGetLineFromAddrW64(m_hProcess, u.info.Address, &ldisp, &fl) && fl.FileName &&
+                        _wcsicmp(fl.FileName, loc.file.c_str()) == 0 && fl.LineNumber <= loc.line) {
+                        loc.funcFirst = (uint32_t)fl.LineNumber;
+                        memset(&fl, 0, sizeof(fl));
+                        fl.SizeOfStruct = sizeof(fl);
+                        if (SymGetLineFromAddrW64(m_hProcess, u.info.Address + u.info.Size - 1, &ldisp, &fl) &&
+                            fl.FileName && _wcsicmp(fl.FileName, loc.file.c_str()) == 0 && fl.LineNumber >= loc.line)
+                            loc.funcLast = (uint32_t)fl.LineNumber;
+                    }
+                }
+                m_src[addr] = loc;
             }
         }
     }
@@ -162,6 +187,23 @@ std::wstring SymbolResolver::Resolve(uint64_t addr)
     // 모듈조차 못 찾은 주소는 나중에 다시 시도할 수 있게 캐시하지 않는다.
     if (!modOff.empty() || !m_hProcess) m_cache[addr] = text;
     return text;
+}
+
+bool SymbolResolver::GetSource(uint64_t addr, SourceLoc& out)
+{
+    if (addr == 0) return false;
+    Resolve(addr);  // 아직 변환하지 않은 주소라면 여기서 채워진다
+    AutoLock lk(m_lock);
+    std::map<uint64_t, SourceLoc>::const_iterator it = m_src.find(addr);
+    if (it == m_src.end() || it->second.file.empty() || it->second.line == 0) return false;
+    out = it->second;
+    return true;
+}
+
+void SymbolResolver::GetSources(SourceList& out)
+{
+    AutoLock lk(m_lock);
+    out.assign(m_src.begin(), m_src.end());
 }
 
 void SymbolResolver::GetModules(std::vector<ModuleInfo>& out)

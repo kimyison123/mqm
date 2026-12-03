@@ -330,6 +330,7 @@ void CMainFrame::OnClose()
 void CMainFrame::OnDestroy()
 {
     KillTimer(kTimerId);
+    if (m_sourceWnd.GetSafeHwnd()) m_sourceWnd.DestroyWindow();
     m_mon.Stop();
     CFrameWnd::OnDestroy();
 }
@@ -448,6 +449,7 @@ void CMainFrame::AttachTo(DWORD pid, DWORD tid)
     m_rateTick = 0;
     m_followLog = true;
     m_queueAtQpc = 0;
+    if (m_sourceWnd.GetSafeHwnd()) m_sourceWnd.ShowWindow(SW_HIDE);  // 이전 대상의 주소를 보고 있다
     if (m_graph.RangeSec() == 0) m_graph.SetRangeSec(60);
     UpdateTitle();
     RefreshAll(true);
@@ -487,6 +489,7 @@ void CMainFrame::OpenLog(const std::wstring& path)
     m_rates.clear();
     m_followLog = false;
     m_queueAtQpc = 0;
+    if (m_sourceWnd.GetSafeHwnd()) m_sourceWnd.ShowWindow(SW_HIDE);
     m_graph.SetRangeSec(0);
     UpdateTitle();
     RefreshAll(true);
@@ -1192,8 +1195,12 @@ void CMainFrame::OnDblClkPost(NMHDR* pNMHDR, LRESULT* pResult)
     NMITEMACTIVATE* ia = reinterpret_cast<NMITEMACTIVATE*>(pNMHDR);
     *pResult = 0;
     if (ia->iItem < 0 || (size_t)ia->iItem >= m_posts.size()) return;
-    m_showPost = true;
-    SetMessageFilter(m_posts[ia->iItem].message);
+    // 호출 위치의 소스를 새 창에 보여 준다.
+    const PostStat& p = m_posts[ia->iItem];
+    uint64_t addrs[3] = {p.c0, p.c1, p.c2};
+    std::wstring title = L"송신 위치 - " + MsgName(p.message) +
+                         Fmt(L"  (스레드 %u, %ls건)", p.tid, FmtCount(p.count).c_str());
+    m_sourceWnd.ShowCall(&m_mon.Symbols(), addrs, title);
 }
 
 void CMainFrame::OnClickLog(NMHDR*, LRESULT* pResult)

@@ -2,6 +2,7 @@
 #pragma once
 
 #include "GraphWnd.h"
+#include "SourceWnd.h"
 #include "../core/monitor.h"
 #include "../core/targets.h"
 #include <map>
@@ -120,6 +121,7 @@ private:
     CGraphWnd m_graph;
     CTabCtrl  m_tab;
     CListCtrl m_listStats, m_listLog, m_listPost, m_listQueue;
+    CSourceWnd m_sourceWnd;       // 송신 위치 창 (처음 쓸 때 만든다)
     int       m_curTab;
     UINT      m_tick;
     CString   m_infoText;

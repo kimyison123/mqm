@@ -27,6 +27,10 @@
 #define IDC_LIST_LOG            2005
 #define IDC_LIST_POST           2006
 #define IDC_LIST_QUEUE          2007
+#define IDC_SRC_FRAMES          2101
+#define IDC_SRC_INFO            2102
+#define IDC_SRC_BROWSE          2103
+#define IDC_SRC_CODE            2104
 
 // 명령
 #define ID_FILE_ATTACH          32771

@@ -281,6 +281,11 @@ void Monitor::FillLog(LogData& d, std::vector<MqmRecord>& recs)
     }
     for (std::set<uint64_t>::iterator it = addrs.begin(); it != addrs.end(); ++it)
         d.symbols.push_back(std::make_pair(*it, m_sym.Resolve(*it)));
+    // 소스 위치는 위에서 변환하면서 채워졌다. 이 기록에 나오는 주소 것만 담는다.
+    SourceList all;
+    m_sym.GetSources(all);
+    for (size_t i = 0; i < all.size(); i++)
+        if (addrs.count(all[i].first)) d.sources.push_back(all[i]);
     for (std::set<uint32_t>::iterator it = ids.begin(); it != ids.end(); ++it)
         d.names.push_back(std::make_pair(*it, MsgName(*it)));
 }
@@ -318,7 +323,7 @@ bool Monitor::LoadFile(const std::wstring& path, std::wstring& err)
         m_an.SetThresholds(d.thrWaitMs, d.thrDurMs);
     }
     for (size_t i = 0; i < d.names.size(); i++) AddMsgName(d.names[i].first, d.names[i].second);
-    m_sym.SetOffline(d.modules, d.symbols);
+    m_sym.SetOffline(d.modules, d.symbols, d.sources);
 
     // 시계열이 파일 전체를 담도록 기준 시각을 첫 레코드에 맞춘다.
     uint64_t base = d.baseQpc;

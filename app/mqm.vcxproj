@@ -100,12 +100,14 @@
     <ClCompile Include="Dialogs.cpp" />
     <ClCompile Include="GraphWnd.cpp" />
     <ClCompile Include="MainFrm.cpp" />
+    <ClCompile Include="SourceWnd.cpp" />
     <ClCompile Include="..\core\analyzer.cpp" />
     <ClCompile Include="..\core\format.cpp" />
     <ClCompile Include="..\core\logfile.cpp" />
     <ClCompile Include="..\core\monitor.cpp" />
     <ClCompile Include="..\core\msgnames.cpp" />
     <ClCompile Include="..\core\session.cpp" />
+    <ClCompile Include="..\core\source.cpp" />
     <ClCompile Include="..\core\symbols.cpp" />
     <ClCompile Include="..\core\targets.cpp" />
     <ClCompile Include="..\core\util.cpp" />
@@ -115,6 +117,7 @@
     <ClInclude Include="Dialogs.h" />
     <ClInclude Include="GraphWnd.h" />
     <ClInclude Include="MainFrm.h" />
+    <ClInclude Include="SourceWnd.h" />
     <ClInclude Include="pch.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="..\core\analyzer.h" />
@@ -123,6 +126,7 @@
     <ClInclude Include="..\core\monitor.h" />
     <ClInclude Include="..\core\msgnames.h" />
     <ClInclude Include="..\core\session.h" />
+    <ClInclude Include="..\core\source.h" />
     <ClInclude Include="..\core\symbols.h" />
     <ClInclude Include="..\core\targets.h" />
     <ClInclude Include="..\core\util.h" />

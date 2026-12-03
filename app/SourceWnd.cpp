@@ -1,0 +1,317 @@
+#include "pch.h"
+#include "SourceWnd.h"
+#include "resource.h"
+#include "../core/format.h"
+
+using namespace mqm;
+
+namespace {
+
+const COLORREF kCallBack = RGB(255, 228, 110);  // 호출한 줄
+const COLORREF kFuncBack = RGB(243, 247, 255);  // 그 줄이 들어 있는 함수
+const int kMaxShownChars = 259;                 // 리스트 컨트롤이 한 칸에 그리는 최대 글자 수
+
+int Larger(int a, int b)
+{
+    return a > b ? a : b;
+}
+
+const wchar_t* const kFrameLabel[3] = {L"PostMessage를 부른 곳", L"그것을 부른 곳", L"한 단계 더 위"};
+
+}  // namespace
+
+BEGIN_MESSAGE_MAP(CSourceWnd, CWnd)
+    ON_WM_CREATE()
+    ON_WM_SIZE()
+    ON_WM_CLOSE()
+    ON_WM_GETMINMAXINFO()
+    ON_BN_CLICKED(IDC_SRC_BROWSE, &CSourceWnd::OnBrowse)
+    ON_NOTIFY(LVN_ITEMCHANGED, IDC_SRC_FRAMES, &CSourceWnd::OnFrameChanged)
+    ON_NOTIFY(LVN_GETDISPINFO, IDC_SRC_CODE, &CSourceWnd::OnGetDispInfoCode)
+    ON_NOTIFY(NM_CUSTOMDRAW, IDC_SRC_CODE, &CSourceWnd::OnCustomDrawCode)
+END_MESSAGE_MAP()
+
+CSourceWnd::CSourceWnd() : m_sym(NULL), m_cur(0), m_filling(false), m_dpi(96), m_charW(8)
+{
+    m_addr[0] = m_addr[1] = m_addr[2] = 0;
+}
+
+void CSourceWnd::ShowCall(SymbolResolver* sym, const uint64_t addrs[3], const std::wstring& title)
+{
+    if (!GetSafeHwnd()) {
+        WNDCLASS wc;
+        ZeroMemory(&wc, sizeof(wc));
+        wc.style = CS_DBLCLKS;
+        wc.lpfnWndProc = ::DefWindowProc;
+        wc.hInstance = AfxGetInstanceHandle();
+        wc.hCursor = ::LoadCursor(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_3DFACE + 1);
+        wc.lpszClassName = MQM_SOURCE_WND_CLASS;
+        if (!AfxRegisterClass(&wc)) return;
+
+        HDC screen = ::GetDC(NULL);
+        int dpi = ::GetDeviceCaps(screen, LOGPIXELSY);
+        ::ReleaseDC(NULL, screen);
+        if (dpi <= 0) dpi = 96;
+        // 메인 창과 따로 움직이도록 소유자 없이 만든다. 메인 창이 닫힐 때 함께 닫는다.
+        if (!CreateEx(0, MQM_SOURCE_WND_CLASS, title.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT,
+                      CW_USEDEFAULT, ::MulDiv(940, dpi, 96), ::MulDiv(720, dpi, 96), NULL, NULL))
+            return;
+    }
+    m_sym = sym;
+    for (int i = 0; i < 3; i++) m_addr[i] = addrs[i];
+    SetWindowText(title.c_str());
+
+    // 호출 경로를 채우고, 소스를 아는 가장 가까운 단계를 고른다.
+    m_filling = true;
+    m_frames.DeleteAllItems();
+    int pickRow = -1, pickIndex = 0;
+    for (int i = 0, row = 0; i < 3; i++) {
+        if (m_addr[i] == 0) continue;
+        m_frames.InsertItem(row, kFrameLabel[i]);
+        m_frames.SetItemText(row, 1, sym->Resolve(m_addr[i]).c_str());
+        m_frames.SetItemData(row, (DWORD_PTR)i);
+        SourceLoc loc;
+        if (pickRow < 0 && sym->GetSource(m_addr[i], loc)) {
+            pickRow = row;
+            pickIndex = i;
+        }
+        row++;
+    }
+    if (pickRow < 0 && m_frames.GetItemCount() > 0) {
+        pickRow = 0;
+        pickIndex = (int)m_frames.GetItemData(0);
+    }
+    if (pickRow >= 0) m_frames.SetItemState(pickRow, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    m_filling = false;
+
+    // 줄 위치를 맞추려면 창 크기가 정해져 있어야 하므로 먼저 보여 준다.
+    ShowWindow(IsIconic() ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow();
+    ShowFrame(pickIndex);
+}
+
+BOOL CSourceWnd::PreTranslateMessage(MSG* pMsg)
+{
+    if (pMsg->message == WM_KEYDOWN && pMsg->wParam == VK_ESCAPE &&
+        (pMsg->hwnd == m_hWnd || ::IsChild(m_hWnd, pMsg->hwnd))) {
+        ShowWindow(SW_HIDE);
+        return TRUE;
+    }
+    return CWnd::PreTranslateMessage(pMsg);
+}
+
+int CSourceWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
+{
+    if (CWnd::OnCreate(lpCreateStruct) == -1) return -1;
+    {
+        CClientDC dc(this);
+        m_dpi = dc.GetDeviceCaps(LOGPIXELSY);
+        if (m_dpi <= 0) m_dpi = 96;
+    }
+    NONCLIENTMETRICS ncm;
+    ZeroMemory(&ncm, sizeof(ncm));
+    ncm.cbSize = sizeof(ncm);
+    if (SystemParametersInfo(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
+        m_font.CreateFontIndirect(&ncm.lfMessageFont);
+    else
+        m_font.CreateStockObject(DEFAULT_GUI_FONT);
+    m_mono.CreateFont(-::MulDiv(10, m_dpi, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                      OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+    {
+        CClientDC dc(this);
+        CFont* old = dc.SelectObject(&m_mono);
+        m_charW = dc.GetTextExtent(L"0", 1).cx;
+        dc.SelectObject(old);
+        if (m_charW <= 0) m_charW = 8;
+    }
+
+    CRect r(0, 0, 10, 10);
+    DWORD ex = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER;
+    if (!m_frames.Create(WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
+                         r, this, IDC_SRC_FRAMES))
+        return -1;
+    m_frames.SetExtendedStyle(ex);
+    m_frames.SetFont(&m_font);
+    m_frames.InsertColumn(0, L"호출 경로", LVCFMT_LEFT, Dpi(170));
+    m_frames.InsertColumn(1, L"위치", LVCFMT_LEFT, Dpi(700));
+
+    if (!m_info.Create(L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, r, this,
+                       IDC_SRC_INFO))
+        return -1;
+    m_info.SetFont(&m_font);
+    if (!m_browse.Create(L"소스 파일 찾기...", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, r, this, IDC_SRC_BROWSE))
+        return -1;
+    m_browse.SetFont(&m_font);
+
+    if (!m_code.Create(WS_CHILD | WS_VISIBLE | WS_BORDER | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL |
+                           LVS_NOCOLUMNHEADER,
+                       r, this, IDC_SRC_CODE))
+        return -1;
+    m_code.SetExtendedStyle(ex);
+    m_code.SetFont(&m_mono);
+    m_code.InsertColumn(0, L"줄", LVCFMT_LEFT, m_charW * 8 + Dpi(12));
+    m_code.InsertColumn(1, L"소스", LVCFMT_LEFT, Dpi(800));
+    return 0;
+}
+
+void CSourceWnd::OnSize(UINT nType, int cx, int cy)
+{
+    CWnd::OnSize(nType, cx, cy);
+    if (nType != SIZE_MINIMIZED) Layout();
+}
+
+void CSourceWnd::OnGetMinMaxInfo(MINMAXINFO* lpMMI)
+{
+    lpMMI->ptMinTrackSize.x = Dpi(520);
+    lpMMI->ptMinTrackSize.y = Dpi(360);
+}
+
+void CSourceWnd::OnClose()
+{
+    ShowWindow(SW_HIDE);  // 다음에 다시 쓴다
+}
+
+void CSourceWnd::Layout()
+{
+    if (!m_code.GetSafeHwnd()) return;
+    CRect rc;
+    GetClientRect(&rc);
+    int m = Dpi(8), framesH = Dpi(98), rowH = Dpi(26), buttonW = Dpi(140);
+    int w = rc.Width() - 2 * m;
+    if (w < 10) w = 10;
+    m_frames.MoveWindow(m, m, w, framesH);
+    m_frames.SetColumnWidth(1, Larger(Dpi(200), w - Dpi(170) - Dpi(8)));
+    int y = m + framesH + Dpi(6);
+    m_info.MoveWindow(m, y + Dpi(5), Larger(10, w - buttonW - m), rowH - Dpi(6));
+    m_browse.MoveWindow(rc.right - m - buttonW, y, buttonW, rowH);
+    y += rowH + Dpi(6);
+    m_code.MoveWindow(m, y, w, Larger(10, rc.bottom - m - y));
+    FitCodeColumn();
+}
+
+// 소스 칸의 너비를 가장 긴 줄에 맞춘다 (가로 스크롤). 짧으면 창 너비만큼 채운다.
+void CSourceWnd::FitCodeColumn()
+{
+    if (!m_code.GetSafeHwnd()) return;
+    size_t longest = 0;
+    for (size_t i = 0; i < m_lines.size(); i++)
+        if (m_lines[i].size() > longest) longest = m_lines[i].size();
+    if (longest > (size_t)kMaxShownChars) longest = (size_t)kMaxShownChars;
+    CRect rc;
+    m_code.GetClientRect(&rc);
+    int fill = rc.Width() - m_code.GetColumnWidth(0);
+    int need = (int)longest * m_charW + Dpi(24);
+    m_code.SetColumnWidth(1, Larger(fill, need));
+}
+
+void CSourceWnd::ShowFrame(int index)
+{
+    if (index < 0 || index > 2) return;
+    m_cur = index;
+    m_loc = SourceLoc();
+    m_lines.clear();
+
+    std::wstring info;
+    SourceLoc loc;
+    if (!m_sym || !m_sym->GetSource(m_addr[index], loc)) {
+        info = L"이 위치의 소스 정보가 없습니다. 대상의 .pdb가 exe 옆에 있어야 파일과 줄을 알 수 있습니다.";
+    } else {
+        m_loc = loc;
+        std::wstring path = m_locator.Find(loc.file);
+        std::wstring err;
+        if (path.empty()) {
+            info = Fmt(L"%u번째 줄 - 이 PC에 소스 파일이 없습니다. [소스 파일 찾기]로 위치를 알려 주세요:  %ls",
+                       (unsigned)loc.line, loc.file.c_str());
+        } else if (!LoadSourceLines(path, m_lines, err)) {
+            info = err;
+        } else {
+            std::wstring name = path;
+            size_t slash = name.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) name = name.substr(slash + 1);
+            info = Fmt(L"%ls  %u번째 줄", name.c_str(), (unsigned)loc.line);
+            if (loc.line > m_lines.size()) info += L" (파일이 빌드할 때와 다릅니다)";
+            info += L"   -   " + path;
+        }
+    }
+    m_info.SetWindowText(info.c_str());
+    m_browse.EnableWindow(!m_loc.file.empty());
+
+    m_code.SetItemCountEx((int)m_lines.size(), 0);
+    FitCodeColumn();
+    ScrollToCall();
+    m_code.Invalidate(FALSE);
+}
+
+// 호출한 줄이 보이도록 옮긴다. 함수가 한 화면에 들어오면 함수 첫머리부터 보여 준다.
+void CSourceWnd::ScrollToCall()
+{
+    if (m_lines.empty() || m_loc.line == 0) return;
+    int line = (m_loc.line < m_lines.size() ? (int)m_loc.line : (int)m_lines.size()) - 1;
+    int perPage = m_code.GetCountPerPage();
+    if (perPage < 1) perPage = 1;
+    int top = line - perPage / 3;
+    int funcFirst = (int)m_loc.funcFirst - 1;
+    if (m_loc.funcFirst > 0 && funcFirst <= line && line - funcFirst < perPage - 4) top = funcFirst - 2;
+    if (top < 0) top = 0;
+    CRect item;
+    if (!m_code.GetItemRect(0, &item, LVIR_BOUNDS) || item.Height() <= 0) return;
+    m_code.Scroll(CSize(0, (top - m_code.GetTopIndex()) * item.Height()));
+}
+
+void CSourceWnd::OnFrameChanged(NMHDR* pNMHDR, LRESULT* pResult)
+{
+    NMLISTVIEW* lv = reinterpret_cast<NMLISTVIEW*>(pNMHDR);
+    *pResult = 0;
+    if (m_filling || lv->iItem < 0) return;
+    if (!(lv->uChanged & LVIF_STATE)) return;
+    if ((lv->uNewState & LVIS_SELECTED) && !(lv->uOldState & LVIS_SELECTED))
+        ShowFrame((int)m_frames.GetItemData(lv->iItem));
+}
+
+void CSourceWnd::OnBrowse()
+{
+    if (m_loc.file.empty()) return;
+    std::wstring name = m_loc.file;
+    size_t slash = name.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) name = name.substr(slash + 1);
+    CFileDialog dlg(TRUE, NULL, name.c_str(), OFN_FILEMUSTEXIST | OFN_HIDEREADONLY,
+                    L"소스 파일 (*.cpp;*.c;*.cc;*.cxx;*.h;*.hpp;*.inl)|*.cpp;*.c;*.cc;*.cxx;*.h;*.hpp;*.inl|"
+                    L"모든 파일 (*.*)|*.*||",
+                    this);
+    if (dlg.DoModal() != IDOK) return;
+    m_locator.Learn(m_loc.file, std::wstring((LPCWSTR)dlg.GetPathName()));
+    ShowFrame(m_cur);
+}
+
+void CSourceWnd::OnGetDispInfoCode(NMHDR* pNMHDR, LRESULT* pResult)
+{
+    NMLVDISPINFO* di = reinterpret_cast<NMLVDISPINFO*>(pNMHDR);
+    *pResult = 0;
+    if (!(di->item.mask & LVIF_TEXT) || di->item.cchTextMax <= 0) return;
+    size_t row = (size_t)di->item.iItem;
+    if (row >= m_lines.size()) {
+        di->item.pszText[0] = 0;
+        return;
+    }
+    if (di->item.iSubItem == 0) {
+        std::wstring s = Fmt(L"%ls%5u", row + 1 == m_loc.line ? L"=>" : L"  ", (unsigned)(row + 1));
+        lstrcpynW(di->item.pszText, s.c_str(), di->item.cchTextMax);
+    } else {
+        lstrcpynW(di->item.pszText, m_lines[row].c_str(), di->item.cchTextMax);
+    }
+}
+
+void CSourceWnd::OnCustomDrawCode(NMHDR* pNMHDR, LRESULT* pResult)
+{
+    NMLVCUSTOMDRAW* cd = reinterpret_cast<NMLVCUSTOMDRAW*>(pNMHDR);
+    *pResult = CDRF_DODEFAULT;
+    if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) {
+        *pResult = CDRF_NOTIFYITEMDRAW;
+    } else if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+        uint32_t line = (uint32_t)cd->nmcd.dwItemSpec + 1;
+        if (line == m_loc.line) cd->clrTextBk = kCallBack;
+        else if (m_loc.funcLast != 0 && line >= m_loc.funcFirst && line <= m_loc.funcLast) cd->clrTextBk = kFuncBack;
+        *pResult = CDRF_NEWFONT;
+    }
+}

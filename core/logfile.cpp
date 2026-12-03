@@ -16,7 +16,8 @@ struct FileHdr {
     uint32_t pid, tid, bits, thrWaitMs;
     double   thrDurMs;
     uint64_t recordCount;
-    uint32_t moduleCount, symbolCount, nameCount, reserved;
+    uint32_t moduleCount, symbolCount, nameCount;
+    uint32_t sourceCount;  // 예전 파일은 0 (그때는 예약 칸이었다)
     wchar_t  exe[260];
 };
 #pragma pack(pop)
@@ -111,6 +112,7 @@ bool SaveLog(const std::wstring& path, const LogData& d, std::wstring& err)
     fh.moduleCount = (uint32_t)d.modules.size();
     fh.symbolCount = (uint32_t)d.symbols.size();
     fh.nameCount = (uint32_t)d.names.size();
+    fh.sourceCount = (uint32_t)d.sources.size();
     lstrcpynW(fh.exe, d.exe.c_str(), 260);
 
     std::vector<char> tail;
@@ -126,6 +128,14 @@ bool SaveLog(const std::wstring& path, const LogData& d, std::wstring& err)
     for (size_t i = 0; i < d.names.size(); i++) {
         Put(tail, &d.names[i].first, 4);
         PutStr(tail, d.names[i].second);
+    }
+    for (size_t i = 0; i < d.sources.size(); i++) {
+        const SourceLoc& s = d.sources[i].second;
+        Put(tail, &d.sources[i].first, 8);
+        Put(tail, &s.line, 4);
+        Put(tail, &s.funcFirst, 4);
+        Put(tail, &s.funcLast, 4);
+        PutStr(tail, s.file);
     }
 
     bool ok = WriteAll(h, &fh, sizeof(fh));
@@ -216,6 +226,16 @@ bool LoadLog(const std::wstring& path, LogData& d, std::wstring& err)
         r.Get(&id, 4);
         r.GetStr(s);
         if (r.ok) d.names.push_back(std::make_pair(id, s));
+    }
+    for (uint32_t i = 0; i < fh.sourceCount && r.ok; i++) {
+        uint64_t addr = 0;
+        SourceLoc s;
+        r.Get(&addr, 8);
+        r.Get(&s.line, 4);
+        r.Get(&s.funcFirst, 4);
+        r.Get(&s.funcLast, 4);
+        r.GetStr(s.file);
+        if (r.ok) d.sources.push_back(std::make_pair(addr, s));
     }
     // 부가 표가 깨졌어도 레코드는 쓸 수 있으므로 성공으로 본다.
     return true;

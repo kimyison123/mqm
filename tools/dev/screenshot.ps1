@@ -21,6 +21,9 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
     [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr wp, IntPtr lp);
 }
 "@
 [Win]::SetProcessDPIAware() | Out-Null
@@ -92,6 +95,11 @@ $pidOut = 0
 $tid = [Win]::GetWindowThreadProcessId($targetWnd, [ref]$pidOut)
 Write-Host "데모 pid $($demo.Id), 대상 스레드 $tid"
 
+# 송신자 추적을 켠 상태로 시작한다 (mqm의 설정은 HKCU\Software\mqm\<실행 파일 이름>\Settings).
+foreach ($name in "mqm", "mqm64") {
+    New-Item -Path "HKCU:\Software\mqm\$name\Settings" -Force | Out-Null
+    Set-ItemProperty -Path "HKCU:\Software\mqm\$name\Settings" -Name "PostTrace" -Value 1 -Type DWord
+}
 $mqm = Start-Process -FilePath "$Bin\mqm64.exe" -ArgumentList "/attach", $demo.Id, $tid, "/tab", "1" -PassThru
 $mqmWnd = Wait-Window $mqm
 $screenW = [Win]::GetSystemMetrics(0); $screenH = [Win]::GetSystemMetrics(1)
@@ -108,6 +116,20 @@ Save-Screen "2-drain-screen"
 Save-Window $ctrlWnd "2-drain-demo"
 Save-Window $targetWnd "2-drain-target"
 Save-Window $mqmWnd "2-drain-mqm"
+
+# 송신자 탭으로 바꾸고 첫 행을 더블클릭해 송신 위치(소스) 창을 띄운다.
+$tab = [Win]::GetDlgItem($mqmWnd, 2003)
+[Win]::SendMessage($tab, 0x1330, [IntPtr]3, [IntPtr]::Zero) | Out-Null   # TCM_SETCURFOCUS
+Start-Sleep -Seconds 1
+$list = [Win]::GetDlgItem($mqmWnd, 2006)
+$pos = [IntPtr](60 + (36 -shl 16))
+[Win]::PostMessage($list, 0x0203, [IntPtr]1, $pos) | Out-Null            # WM_LBUTTONDBLCLK
+[Win]::PostMessage($list, 0x0202, [IntPtr]::Zero, $pos) | Out-Null       # WM_LBUTTONUP
+Start-Sleep -Seconds 3
+Save-Screen "3-source-screen"
+$srcWnd = [Win]::FindWindow("MqmSourceWnd", [NullString]::Value)
+if ($srcWnd -ne [IntPtr]::Zero) { Save-Window $srcWnd "3-source-window" } else { Write-Host "송신 위치 창을 찾지 못함" }
+Save-Window $mqmWnd "3-source-mqm"
 
 foreach ($p in $mqm, $demo) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
 Get-ChildItem $Out | Select-Object Name, Length
