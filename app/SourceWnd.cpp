@@ -9,14 +9,13 @@ namespace {
 
 const COLORREF kCallBack = RGB(255, 228, 110);  // 호출한 줄
 const COLORREF kFuncBack = RGB(243, 247, 255);  // 그 줄이 들어 있는 함수
+const COLORREF kNoSourceText = RGB(130, 130, 130);
 const int kMaxShownChars = 259;                 // 리스트 컨트롤이 한 칸에 그리는 최대 글자 수
 
 int Larger(int a, int b)
 {
     return a > b ? a : b;
 }
-
-const wchar_t* const kFrameLabel[3] = {L"PostMessage를 부른 곳", L"그것을 부른 곳", L"한 단계 더 위"};
 
 }  // namespace
 
@@ -27,16 +26,16 @@ BEGIN_MESSAGE_MAP(CSourceWnd, CWnd)
     ON_WM_GETMINMAXINFO()
     ON_BN_CLICKED(IDC_SRC_BROWSE, &CSourceWnd::OnBrowse)
     ON_NOTIFY(LVN_ITEMCHANGED, IDC_SRC_FRAMES, &CSourceWnd::OnFrameChanged)
+    ON_NOTIFY(NM_CUSTOMDRAW, IDC_SRC_FRAMES, &CSourceWnd::OnCustomDrawFrames)
     ON_NOTIFY(LVN_GETDISPINFO, IDC_SRC_CODE, &CSourceWnd::OnGetDispInfoCode)
     ON_NOTIFY(NM_CUSTOMDRAW, IDC_SRC_CODE, &CSourceWnd::OnCustomDrawCode)
 END_MESSAGE_MAP()
 
-CSourceWnd::CSourceWnd() : m_sym(NULL), m_cur(0), m_filling(false), m_dpi(96), m_charW(8)
+CSourceWnd::CSourceWnd() : m_cur(0), m_filling(false), m_dpi(96), m_charW(8)
 {
-    m_addr[0] = m_addr[1] = m_addr[2] = 0;
 }
 
-void CSourceWnd::ShowCall(SymbolResolver* sym, const uint64_t addrs[3], const std::wstring& title)
+void CSourceWnd::ShowCall(SymbolResolver* sym, const std::vector<uint64_t>& stack, const std::wstring& title)
 {
     if (!GetSafeHwnd()) {
         WNDCLASS wc;
@@ -55,40 +54,62 @@ void CSourceWnd::ShowCall(SymbolResolver* sym, const uint64_t addrs[3], const st
         if (dpi <= 0) dpi = 96;
         // 메인 창과 따로 움직이도록 소유자 없이 만든다. 메인 창이 닫힐 때 함께 닫는다.
         if (!CreateEx(0, MQM_SOURCE_WND_CLASS, title.c_str(), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT,
-                      CW_USEDEFAULT, ::MulDiv(940, dpi, 96), ::MulDiv(720, dpi, 96), NULL, NULL))
+                      CW_USEDEFAULT, ::MulDiv(960, dpi, 96), ::MulDiv(800, dpi, 96), NULL, NULL))
             return;
     }
-    m_sym = sym;
-    for (int i = 0; i < 3; i++) m_addr[i] = addrs[i];
     SetWindowText(title.c_str());
 
-    // 호출 경로를 채우고, 소스를 아는 가장 가까운 단계를 고른다.
+    // 호출 스택을 만든다. 인라인된 함수는 안쪽부터 한 줄씩 펼친다.
+    m_stack.clear();
+    for (size_t i = 0; i < stack.size(); i++) {
+        if (stack[i] == 0) continue;
+        SourceChain chain;
+        if (sym->GetSource(stack[i], chain)) {
+            for (size_t k = 0; k < chain.size(); k++) {
+                Frame f;
+                f.text = chain[k].text.empty() ? sym->Resolve(stack[i]) : chain[k].text;
+                f.loc = chain[k];
+                m_stack.push_back(f);
+            }
+        } else {
+            Frame f;
+            f.text = sym->Resolve(stack[i]);
+            m_stack.push_back(f);
+        }
+    }
+
+    // 목록을 채우고, 소스를 아는 가장 안쪽 줄을 고른다. 맨 위 줄이 PostMessage를 부른 곳이다.
     m_filling = true;
     m_frames.DeleteAllItems();
-    int pickRow = -1, pickIndex = 0;
-    for (int i = 0, row = 0; i < 3; i++) {
-        if (m_addr[i] == 0) continue;
-        m_frames.InsertItem(row, kFrameLabel[i]);
-        m_frames.SetItemText(row, 1, sym->Resolve(m_addr[i]).c_str());
-        m_frames.SetItemData(row, (DWORD_PTR)i);
-        SourceLoc loc;
-        if (pickRow < 0 && sym->GetSource(m_addr[i], loc)) {
-            pickRow = row;
-            pickIndex = i;
+    int pick = -1;
+    for (size_t i = 0; i < m_stack.size(); i++) {
+        const Frame& f = m_stack[i];
+        // "모듈!함수+오프셋 (파일:줄)"에서 이름만 떼어 낸다. 파일과 줄은 따로 칸이 있다.
+        std::wstring name = f.text;
+        if (!f.loc.file.empty()) {
+            size_t paren = name.rfind(L" (");
+            if (paren != std::wstring::npos) name = name.substr(0, paren);
+            if (f.loc.inlined) name = L"[인라인] " + name;
         }
-        row++;
+        m_frames.InsertItem((int)i, i == 0 ? L"=>" : L"");
+        m_frames.SetItemText((int)i, 1, name.c_str());
+        if (!f.loc.file.empty()) {
+            std::wstring file = f.loc.file;
+            size_t slash = file.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) file = file.substr(slash + 1);
+            m_frames.SetItemText((int)i, 2, file.c_str());
+            m_frames.SetItemText((int)i, 3, Fmt(L"%u", (unsigned)f.loc.line).c_str());
+        }
+        if (pick < 0 && !f.loc.file.empty()) pick = (int)i;
     }
-    if (pickRow < 0 && m_frames.GetItemCount() > 0) {
-        pickRow = 0;
-        pickIndex = (int)m_frames.GetItemData(0);
-    }
-    if (pickRow >= 0) m_frames.SetItemState(pickRow, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    if (pick < 0 && !m_stack.empty()) pick = 0;
+    if (pick >= 0) m_frames.SetItemState(pick, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
     m_filling = false;
 
     // 줄 위치를 맞추려면 창 크기가 정해져 있어야 하므로 먼저 보여 준다.
     ShowWindow(IsIconic() ? SW_RESTORE : SW_SHOW);
     SetForegroundWindow();
-    ShowFrame(pickIndex);
+    ShowFrame(pick);
 }
 
 BOOL CSourceWnd::PreTranslateMessage(MSG* pMsg)
@@ -133,8 +154,11 @@ int CSourceWnd::OnCreate(LPCREATESTRUCT lpCreateStruct)
         return -1;
     m_frames.SetExtendedStyle(ex);
     m_frames.SetFont(&m_font);
-    m_frames.InsertColumn(0, L"호출 경로", LVCFMT_LEFT, Dpi(170));
-    m_frames.InsertColumn(1, L"위치", LVCFMT_LEFT, Dpi(700));
+    // Visual Studio의 호출 스택 창과 같은 순서: 맨 위(=>)가 PostMessage를 부른 곳이고 아래로 갈수록 호출한 쪽.
+    m_frames.InsertColumn(0, L"", LVCFMT_LEFT, Dpi(30));
+    m_frames.InsertColumn(1, L"호출 스택 (맨 위가 PostMessage를 부른 곳)", LVCFMT_LEFT, Dpi(560));
+    m_frames.InsertColumn(2, L"파일", LVCFMT_LEFT, Dpi(200));
+    m_frames.InsertColumn(3, L"줄", LVCFMT_RIGHT, Dpi(60));
 
     if (!m_info.Create(L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, r, this,
                        IDC_SRC_INFO))
@@ -177,11 +201,11 @@ void CSourceWnd::Layout()
     if (!m_code.GetSafeHwnd()) return;
     CRect rc;
     GetClientRect(&rc);
-    int m = Dpi(8), framesH = Dpi(98), rowH = Dpi(26), buttonW = Dpi(140);
+    int m = Dpi(8), framesH = Dpi(176), rowH = Dpi(26), buttonW = Dpi(140);
     int w = rc.Width() - 2 * m;
     if (w < 10) w = 10;
     m_frames.MoveWindow(m, m, w, framesH);
-    m_frames.SetColumnWidth(1, Larger(Dpi(200), w - Dpi(170) - Dpi(8)));
+    m_frames.SetColumnWidth(1, Larger(Dpi(200), w - Dpi(30) - Dpi(200) - Dpi(60) - Dpi(8) - ::GetSystemMetrics(SM_CXVSCROLL)));
     int y = m + framesH + Dpi(6);
     m_info.MoveWindow(m, y + Dpi(5), Larger(10, w - buttonW - m), rowH - Dpi(6));
     m_browse.MoveWindow(rc.right - m - buttonW, y, buttonW, rowH);
@@ -205,19 +229,20 @@ void CSourceWnd::FitCodeColumn()
     m_code.SetColumnWidth(1, Larger(fill, need));
 }
 
-void CSourceWnd::ShowFrame(int index)
+void CSourceWnd::ShowFrame(int row)
 {
-    if (index < 0 || index > 2) return;
-    m_cur = index;
+    m_cur = row;
     m_loc = SourceLoc();
     m_lines.clear();
 
     std::wstring info;
-    SourceLoc loc;
-    if (!m_sym || !m_sym->GetSource(m_addr[index], loc)) {
-        info = L"이 위치의 소스 정보가 없습니다. 대상의 .pdb가 exe 옆에 있어야 파일과 줄을 알 수 있습니다.";
+    if (row < 0 || (size_t)row >= m_stack.size()) {
+        info = L"호출 위치를 알 수 없습니다.";
+    } else if (m_stack[row].loc.file.empty()) {
+        info = L"이 위치의 소스 정보가 없습니다. 그 모듈의 .pdb(줄 정보 포함)가 있어야 파일과 줄을 알 수 있습니다.";
     } else {
-        m_loc = loc;
+        m_loc = m_stack[row].loc;
+        const SourceLoc& loc = m_loc;
         std::wstring path = m_locator.Find(loc.file);
         std::wstring err;
         if (path.empty()) {
@@ -266,7 +291,21 @@ void CSourceWnd::OnFrameChanged(NMHDR* pNMHDR, LRESULT* pResult)
     if (m_filling || lv->iItem < 0) return;
     if (!(lv->uChanged & LVIF_STATE)) return;
     if ((lv->uNewState & LVIS_SELECTED) && !(lv->uOldState & LVIS_SELECTED))
-        ShowFrame((int)m_frames.GetItemData(lv->iItem));
+        ShowFrame(lv->iItem);
+}
+
+// 소스 정보가 없는 프레임(시스템 DLL 등)은 흐리게 그린다.
+void CSourceWnd::OnCustomDrawFrames(NMHDR* pNMHDR, LRESULT* pResult)
+{
+    NMLVCUSTOMDRAW* cd = reinterpret_cast<NMLVCUSTOMDRAW*>(pNMHDR);
+    *pResult = CDRF_DODEFAULT;
+    if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) {
+        *pResult = CDRF_NOTIFYITEMDRAW;
+    } else if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+        size_t row = (size_t)cd->nmcd.dwItemSpec;
+        if (row < m_stack.size() && m_stack[row].loc.file.empty()) cd->clrText = kNoSourceText;
+        *pResult = CDRF_NEWFONT;
+    }
 }
 
 void CSourceWnd::OnBrowse()

@@ -56,6 +56,7 @@ void Analyzer::Reset(int64_t qpcFreq, uint64_t baseQpc, uint64_t baseWallFt, siz
     m_dqTimes.clear();
     m_liveBal.clear();
     m_liveStartQpc = 0;
+    m_stacks.clear();
     m_stats.clear();
     m_posts.clear();
     m_buckets.clear();
@@ -165,6 +166,16 @@ bool Analyzer::IsOver(const MqmRecord& r) const
 
 void Analyzer::AddOne(const MqmRecord& r)
 {
+    if (r.type == MQM_REC_STACK) {
+        // 호출 스택의 뒷부분. 통계나 로그에는 넣지 않고 따로 보관한다.
+        if (r.depth < MQM_STACK_MAX_RECS) {
+            std::vector<uint64_t>& v = m_stacks[r.dur];
+            size_t base = (size_t)r.depth * MQM_STACK_PER_REC;
+            if (v.size() < base + MQM_STACK_PER_REC) v.resize(base + MQM_STACK_PER_REC, 0);
+            MqmStackGet(&r, &v[base]);
+        }
+        return;
+    }
     m_tot.records++;
     if (m_tot.firstQpc == 0) m_tot.firstQpc = r.qpc;
     if (r.qpc > m_tot.lastQpc) m_tot.lastQpc = r.qpc;
@@ -353,6 +364,38 @@ void Analyzer::GetQueueSnapshot(uint64_t atQpc, QueueSnapshot& out)
         if (a.liveCount != b.liveCount) return a.liveCount > b.liveCount;
         return a.message < b.message;
     });
+}
+
+void Analyzer::GetStack(uint64_t c0, uint64_t c1, uint64_t c2, std::vector<uint64_t>& out)
+{
+    out.clear();
+    if (c0) out.push_back(c0);
+    if (c1) out.push_back(c1);
+    if (c2) out.push_back(c2);
+    if (!c2) return;
+    AutoLock lk(m_lock);
+    std::map<uint64_t, std::vector<uint64_t> >::const_iterator it = m_stacks.find(MqmStackKey(c0, c1, c2));
+    if (it == m_stacks.end()) return;
+    for (size_t i = 0; i < it->second.size() && it->second[i] != 0; i++) out.push_back(it->second[i]);
+}
+
+void Analyzer::GetStackRecords(uint64_t qpc, std::vector<MqmRecord>& out)
+{
+    AutoLock lk(m_lock);
+    for (std::map<uint64_t, std::vector<uint64_t> >::const_iterator it = m_stacks.begin(); it != m_stacks.end(); ++it) {
+        const std::vector<uint64_t>& v = it->second;
+        for (size_t base = 0; base + MQM_STACK_PER_REC <= v.size(); base += MQM_STACK_PER_REC) {
+            if (v[base] == 0) break;
+            MqmRecord r;
+            memset(&r, 0, sizeof(r));
+            r.type = MQM_REC_STACK;
+            r.qpc = qpc;
+            r.dur = it->first;
+            r.depth = (uint16_t)(base / MQM_STACK_PER_REC);
+            MqmStackPut(&r, &v[base]);
+            out.push_back(r);
+        }
+    }
 }
 
 void Analyzer::SetDepth(uint64_t qpc, int32_t depth)

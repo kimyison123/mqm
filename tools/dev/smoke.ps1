@@ -22,7 +22,9 @@ $cases = @(
     @{ exe = "testtarget"; scenario = "sent";     checks = @('Sent ([\d,]+),') },
     @{ exe = "testtarget"; scenario = "idle";     checks = @('펌프 밖 ([\d,]+),') },
     @{ exe = "testtarget"; scenario = "overflow"; checks = @('Posted ([\d,]+),', '한도 초과 ([\d,]+)건\)') },
-    @{ exe = "mqmdemo";    scenario = "mix";      checks = @('Posted ([\d,]+),', 'Sent ([\d,]+),', 'Post 호출 ([\d,]+),') }
+    @{ exe = "mqmdemo";    scenario = "mix";      checks = @('Posted ([\d,]+),', 'Sent ([\d,]+),', 'Post 호출 ([\d,]+),') },
+    # UI 스레드가 처리기 안에서 다시 post한다. 호출 스택이 깊어서 스택 기록을 확인하기 좋다.
+    @{ exe = "mqmdemo";    scenario = "self";     checks = @('Posted ([\d,]+),', 'Post 호출 ([\d,]+),') }
 )
 
 foreach ($bits in 64, 32) {

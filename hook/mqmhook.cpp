@@ -37,6 +37,7 @@ static MqmHeader*     g_hdr;           // 한 번 매핑하면 해제하지 않�
 static MqmRecord*     g_ring;
 static DWORD          g_mapTid;        // g_hdr가 가리키는 매핑의 대상 스레드
 static LONG           g_session;       // 마지막으로 연결한 세션 ID
+static volatile LONG64 g_stackSeen[1024];  // 이미 보낸 호출 스택의 키 (세션마다 비운다)
 static UINT           g_probeMsg;
 static uint64_t       g_gapMinTicks;   // 이보다 짧은 GAP은 기록하지 않는다 (1ms)
 static bool           g_mhReady;
@@ -219,6 +220,7 @@ static void TryAttach(DWORD tid)
     g_tid = tid;
     g_session = h->sessionId;
     g_probeMsg = h->probeMsg;
+    for (int i = 0; i < 1024; i++) InterlockedExchange64(&g_stackSeen[i], 0);
     g_gapMinTicks = (uint64_t)(h->qpcFreq / 1000);
     if (g_gapMinTicks == 0) g_gapMinTicks = 1;
     g_lastAliveCheck = GetTickCount();
@@ -538,6 +540,37 @@ static LRESULT WINAPI Hook_DispatchMessageA(const MSG* m)
 // ---------------------------------------------------------------------------------------------
 // 인라인 훅: 송신자 추적
 // ---------------------------------------------------------------------------------------------
+// 호출 스택에서 c2 위의 부분을 보낸다. 같은 호출 위치는 세션마다 한 번만 보내므로 평소 부담은 키 비교뿐이다.
+static void EmitStackTail(void* caller, uint64_t c0, uint64_t c1, uint64_t c2)
+{
+    uint64_t key = MqmStackKey(c0, c1, c2);
+    volatile LONG64* slot = &g_stackSeen[(key >> 20) & 1023];
+    if ((uint64_t)InterlockedExchange64(slot, (LONG64)key) == key) return;
+
+    void* frames[48];
+    USHORT n = RtlCaptureStackBackTrace(0, 48, frames, NULL);
+    USHORT at = n;
+    for (USHORT i = 0; i < n; i++) {
+        if (frames[i] == caller) {
+            at = i;
+            break;
+        }
+    }
+    USHORT next = (USHORT)(at + 3);  // caller, c1, c2 다음부터
+    for (uint16_t part = 0; part < MQM_STACK_MAX_RECS && next < n; part++) {
+        uint64_t f[MQM_STACK_PER_REC];
+        for (int k = 0; k < MQM_STACK_PER_REC; k++) f[k] = next < n ? (uint64_t)(uintptr_t)frames[next++] : 0;
+        MqmRecord s;
+        ZeroRec(s);
+        s.type = MQM_REC_STACK;
+        s.qpc = Qpc();
+        s.dur = key;
+        s.depth = part;
+        MqmStackPut(&s, f);
+        Emit(s);
+    }
+}
+
 static void TracePost(HWND hwnd, DWORD threadId, bool threadPost, UINT msg, WPARAM wp, LPARAM lp,
                       BOOL ok, DWORD err, void* caller)
 {
@@ -584,6 +617,7 @@ static void TracePost(HWND hwnd, DWORD threadId, bool threadPost, UINT msg, WPAR
     }
     InterlockedIncrement64(&h->postCount);
     Emit(r);
+    if (r.c2 != 0) EmitStackTail(caller, r.dur, r.c1, r.c2);
 }
 
 static inline bool TraceOn()

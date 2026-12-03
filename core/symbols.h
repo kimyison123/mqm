@@ -12,15 +12,19 @@ struct ModuleInfo {
     std::wstring name;
 };
 
-// 호출 주소의 소스 위치 (대상의 .pdb에 줄 정보가 있을 때만 알 수 있다)
+// 호출 주소의 소스 위치 (대상의 .pdb에 줄 정보가 있을 때만 알 수 있다).
+// 함수가 인라인되어 있으면 주소 하나에 위치가 여러 개다: 가장 안쪽(실제로 호출문이 있는 곳)부터 바깥 순서.
 struct SourceLoc {
     std::wstring file;   // .pdb에 적힌 전체 경로 (빌드한 PC 기준)
     uint32_t line;       // 호출한 줄 (1부터)
     uint32_t funcFirst;  // 그 함수의 첫 줄과 마지막 줄 (모르면 0)
     uint32_t funcLast;
-    SourceLoc() : line(0), funcFirst(0), funcLast(0) {}
+    bool     inlined;    // 바깥 함수에 인라인된 함수 안의 위치
+    std::wstring text;   // 표시용: "모듈!함수+오프셋 (파일:줄)"
+    SourceLoc() : line(0), funcFirst(0), funcLast(0), inlined(false) {}
 };
-typedef std::vector<std::pair<uint64_t, SourceLoc> > SourceList;
+typedef std::vector<SourceLoc> SourceChain;
+typedef std::vector<std::pair<uint64_t, SourceLoc> > SourceList;  // 같은 주소가 안쪽부터 차례로 나온다
 
 class SymbolResolver {
 public:
@@ -37,8 +41,8 @@ public:
     void Clear();
 
     std::wstring Resolve(uint64_t addr);
-    // 소스 위치를 알면 true.
-    bool GetSource(uint64_t addr, SourceLoc& out);
+    // 소스 위치를 알면 true. out[0]이 가장 안쪽이다.
+    bool GetSource(uint64_t addr, SourceChain& out);
     void GetSources(SourceList& out);
     void GetModules(std::vector<ModuleInfo>& out);
     void GetResolved(std::vector<std::pair<uint64_t, std::wstring> >& out);
@@ -46,6 +50,7 @@ public:
 private:
     void RefreshModules();
     bool EnsureDbgHelp();
+    void FillRange(uint64_t funcAddr, uint32_t funcSize, SourceLoc& loc);
     std::wstring ModuleOffset(uint64_t addr);
 
     CsLock m_lock;
@@ -54,7 +59,7 @@ private:
     DWORD  m_lastRefresh;
     std::vector<ModuleInfo> m_modules;
     std::map<uint64_t, std::wstring> m_cache;
-    std::map<uint64_t, SourceLoc> m_src;
+    std::map<uint64_t, SourceChain> m_src;
 };
 
 }  // namespace mqm

@@ -107,6 +107,10 @@ public:
     // atQpc 시각에 큐에 쌓여 있던 메시지를 종류별로 센다. 0이면 알 수 있는 가장 최근 시각.
     // 큐에서 꺼낸 뒤에야 "언제 보냈는지"를 알 수 있으므로, 기준 시각은 현재보다 큐 대기 시간만큼 늦다.
     void GetQueueSnapshot(uint64_t atQpc, QueueSnapshot& out);
+    // 송신자의 호출 스택 (c0가 PostMessage를 부른 곳, 뒤로 갈수록 위). 훅이 보낸 뒷부분이 있으면 이어 붙인다.
+    void GetStack(uint64_t c0, uint64_t c1, uint64_t c2, std::vector<uint64_t>& out);
+    // 알고 있는 호출 스택 뒷부분을 레코드로 되돌린다 (기록 파일에 함께 저장하는 용도).
+    void GetStackRecords(uint64_t qpc, std::vector<MqmRecord>& out);
     // 마지막 n칸. firstIndex는 out[0]의 칸 번호 (시각 = firstIndex * 100ms)
     void GetSeries(size_t n, std::vector<Bucket>& out, uint64_t& firstIndex);
     // 필터에 맞는 최근 maxRows건 (시간순)
@@ -145,6 +149,7 @@ private:
 
     std::map<uint32_t, int64_t> m_liveBal;  // 추적된 post 수 - 꺼낸 수 (메시지별, 0 아래로 내려가지 않음)
     uint64_t m_liveStartQpc;                // 첫 post 기록의 시각 (0 = post 추적 기록 없음)
+    std::map<uint64_t, std::vector<uint64_t> > m_stacks;  // MqmStackKey -> c2 위의 호출 주소
     std::deque<uint64_t> m_dqTimes;  // 최근에 큐에서 꺼낸 posted 메시지의 시각 (큐 깊이 계산용)
 
     std::vector<MqmRecord> m_hist;

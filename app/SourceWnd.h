@@ -1,4 +1,4 @@
-// SourceWnd.h - 송신 위치 창: 호출 경로와 소스 코드 (호출한 줄을 강조)
+// SourceWnd.h - 송신 위치 창: 호출 스택과 소스 코드 (호출한 줄을 강조)
 #pragma once
 
 #include "../core/symbols.h"
@@ -11,8 +11,8 @@ class CSourceWnd : public CWnd
 public:
     CSourceWnd();
 
-    // 창이 없으면 만들고, 주어진 호출 경로를 보여 준다. addrs[0]이 PostMessage를 부른 곳이다.
-    void ShowCall(mqm::SymbolResolver* sym, const uint64_t addrs[3], const std::wstring& title);
+    // 창이 없으면 만들고, 주어진 호출 스택을 보여 준다. stack[0]이 PostMessage를 부른 곳이고 뒤로 갈수록 위다.
+    void ShowCall(mqm::SymbolResolver* sym, const std::vector<uint64_t>& stack, const std::wstring& title);
 
 protected:
     virtual BOOL PreTranslateMessage(MSG* pMsg);
@@ -22,6 +22,7 @@ protected:
     afx_msg void OnGetMinMaxInfo(MINMAXINFO* lpMMI);
     afx_msg void OnBrowse();
     afx_msg void OnFrameChanged(NMHDR* pNMHDR, LRESULT* pResult);
+    afx_msg void OnCustomDrawFrames(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnGetDispInfoCode(NMHDR* pNMHDR, LRESULT* pResult);
     afx_msg void OnCustomDrawCode(NMHDR* pNMHDR, LRESULT* pResult);
     DECLARE_MESSAGE_MAP()
@@ -29,13 +30,18 @@ protected:
 private:
     int  Dpi(int px) const { return ::MulDiv(px, m_dpi, 96); }
     void Layout();
-    void ShowFrame(int index);  // index: 0 = PostMessage를 부른 곳, 1, 2 = 그 위
+    void ShowFrame(int row);    // 호출 스택의 row번째 줄의 소스를 보여 준다
     void FitCodeColumn();
     void ScrollToCall();
 
-    mqm::SymbolResolver* m_sym;
-    mqm::SourceLocator   m_locator;
-    uint64_t  m_addr[3];
+    // 호출 스택의 한 줄. 인라인된 함수는 주소 하나가 여러 줄로 펼쳐진다.
+    struct Frame {
+        std::wstring   text;
+        mqm::SourceLoc loc;  // file이 비어 있으면 소스 정보 없음
+    };
+
+    mqm::SourceLocator m_locator;
+    std::vector<Frame> m_stack;
     int       m_cur;
     bool      m_filling;
 

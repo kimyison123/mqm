@@ -77,10 +77,21 @@ static void PrintSummary(Monitor& mon)
         Out(L"\n== 송신자별 집계 (건수순) ==\n");
         for (size_t i = 0; i < posts.size() && i < 20; i++) {
             const PostStat& p = posts[i];
-            Out(Fmt(L"%-28ls 스레드 %-6u %8ls건 실패 %ls  %ls\n", MsgName(p.message).c_str(), p.tid,
-                    FmtCount(p.count).c_str(), FmtCount(p.fail).c_str(), mon.Symbols().Resolve(p.c0).c_str()));
-            if (p.c1) Out(Fmt(L"%44ls<- %ls\n", L"", mon.Symbols().Resolve(p.c1).c_str()));
-            if (p.c2) Out(Fmt(L"%44ls<- %ls\n", L"", mon.Symbols().Resolve(p.c2).c_str()));
+            Out(Fmt(L"%-28ls 스레드 %-6u %8ls건 실패 %ls\n", MsgName(p.message).c_str(), p.tid,
+                    FmtCount(p.count).c_str(), FmtCount(p.fail).c_str()));
+            // 호출 스택 (위가 PostMessage를 부른 곳). 인라인된 함수는 안쪽부터 한 줄씩 펼친다.
+            std::vector<uint64_t> stack;
+            mon.Data().GetStack(p.c0, p.c1, p.c2, stack);
+            int no = 0;
+            for (size_t k = 0; k < stack.size(); k++) {
+                SourceChain chain;
+                if (mon.Symbols().GetSource(stack[k], chain)) {
+                    for (size_t c = 0; c < chain.size(); c++)
+                        Out(Fmt(L"    #%-2d %ls\n", no++, (chain[c].text.empty() ? mon.Symbols().Resolve(stack[k]) : chain[c].text).c_str()));
+                } else {
+                    Out(Fmt(L"    #%-2d %ls\n", no++, mon.Symbols().Resolve(stack[k]).c_str()));
+                }
+            }
         }
     }
 }

@@ -24,7 +24,8 @@ enum MqmRecType {
     MQM_REC_SENT  = 2,  // 다른 스레드가 SendMessage로 보낸 메시지 1건
     MQM_REC_POST  = 3,  // 프로세스 내 PostMessage 호출 1건 (송신자 추적)
     MQM_REC_PROBE = 4,  // 프로브 도착 (큐 깊이 표본)
-    MQM_REC_GAP   = 5   // 메시지와 무관하게 펌프 밖에서 보낸 시간 (OnIdle 등)
+    MQM_REC_GAP   = 5,  // 메시지와 무관하게 펌프 밖에서 보낸 시간 (OnIdle 등)
+    MQM_REC_STACK = 6   // POST 호출 스택의 뒷부분 (호출 위치마다 한 번만 보낸다)
 };
 
 // 레코드 플래그
@@ -75,6 +76,41 @@ struct MqmRecord {
     uint16_t depth;       // 꺼낸 시점의 중첩 깊이 (0 = 최상위 메시지 루프)
     uint32_t flags;       // MQM_F_*
 };
+
+// MQM_REC_STACK: POST 레코드에는 호출 주소가 3개(dur, c1, c2)만 들어가므로, 그 위의 주소는 따로 보낸다.
+//   dur = 키(MqmStackKey), depth = 몇 번째 조각인지, 나머지 칸에 주소 6개.
+#define MQM_STACK_PER_REC 6
+#define MQM_STACK_MAX_RECS 2
+
+static inline uint64_t MqmStackKey(uint64_t c0, uint64_t c1, uint64_t c2)
+{
+    uint64_t h = c0 * 0x9E3779B97F4A7C15ull;
+    h ^= c1 + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    h ^= c2 + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    return h ? h : 1;
+}
+
+static inline void MqmStackPut(MqmRecord* r, const uint64_t* f)
+{
+    r->wParam = f[0];
+    r->lParam = f[1];
+    r->c1 = f[2];
+    r->c2 = f[3];
+    r->hwnd = (uint32_t)f[4];
+    r->message = (uint32_t)(f[4] >> 32);
+    r->waitMs = (uint32_t)f[5];
+    r->tid = (uint32_t)(f[5] >> 32);
+}
+
+static inline void MqmStackGet(const MqmRecord* r, uint64_t* f)
+{
+    f[0] = r->wParam;
+    f[1] = r->lParam;
+    f[2] = r->c1;
+    f[3] = r->c2;
+    f[4] = (uint64_t)r->hwnd | ((uint64_t)r->message << 32);
+    f[5] = (uint64_t)r->waitMs | ((uint64_t)r->tid << 32);
+}
 
 struct MqmHeader {
     uint32_t magic;

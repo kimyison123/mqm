@@ -24,6 +24,7 @@ struct FileHdr {
 
 const char kMagic[8] = {'M', 'Q', 'M', 'L', 'O', 'G', 0, 0};
 const uint32_t kVersion = 1;
+const uint32_t kSourceV2 = 0x80000000u;  // sourceCount의 최상위 비트: 항목에 인라인 여부와 표시 글이 있다
 
 void Put(std::vector<char>& b, const void* p, size_t n)
 {
@@ -112,7 +113,7 @@ bool SaveLog(const std::wstring& path, const LogData& d, std::wstring& err)
     fh.moduleCount = (uint32_t)d.modules.size();
     fh.symbolCount = (uint32_t)d.symbols.size();
     fh.nameCount = (uint32_t)d.names.size();
-    fh.sourceCount = (uint32_t)d.sources.size();
+    fh.sourceCount = (uint32_t)d.sources.size() | kSourceV2;
     lstrcpynW(fh.exe, d.exe.c_str(), 260);
 
     std::vector<char> tail;
@@ -136,6 +137,9 @@ bool SaveLog(const std::wstring& path, const LogData& d, std::wstring& err)
         Put(tail, &s.funcFirst, 4);
         Put(tail, &s.funcLast, 4);
         PutStr(tail, s.file);
+        uint32_t inl = s.inlined ? 1u : 0u;
+        Put(tail, &inl, 4);
+        PutStr(tail, s.text);
     }
 
     bool ok = WriteAll(h, &fh, sizeof(fh));
@@ -227,7 +231,9 @@ bool LoadLog(const std::wstring& path, LogData& d, std::wstring& err)
         r.GetStr(s);
         if (r.ok) d.names.push_back(std::make_pair(id, s));
     }
-    for (uint32_t i = 0; i < fh.sourceCount && r.ok; i++) {
+    bool sourceV2 = (fh.sourceCount & kSourceV2) != 0;
+    uint32_t sourceCount = fh.sourceCount & ~kSourceV2;
+    for (uint32_t i = 0; i < sourceCount && r.ok; i++) {
         uint64_t addr = 0;
         SourceLoc s;
         r.Get(&addr, 8);
@@ -235,6 +241,12 @@ bool LoadLog(const std::wstring& path, LogData& d, std::wstring& err)
         r.Get(&s.funcFirst, 4);
         r.Get(&s.funcLast, 4);
         r.GetStr(s.file);
+        if (sourceV2) {
+            uint32_t inl = 0;
+            r.Get(&inl, 4);
+            s.inlined = inl != 0;
+            r.GetStr(s.text);
+        }
         if (r.ok) d.sources.push_back(std::make_pair(addr, s));
     }
     // 부가 표가 깨졌어도 레코드는 쓸 수 있으므로 성공으로 본다.

@@ -1197,10 +1197,12 @@ void CMainFrame::OnDblClkPost(NMHDR* pNMHDR, LRESULT* pResult)
     if (ia->iItem < 0 || (size_t)ia->iItem >= m_posts.size()) return;
     // 호출 위치의 소스를 새 창에 보여 준다.
     const PostStat& p = m_posts[ia->iItem];
-    uint64_t addrs[3] = {p.c0, p.c1, p.c2};
+    CWaitCursor wait;  // 처음 보는 모듈은 심볼을 읽느라 잠깐 걸릴 수 있다
+    std::vector<uint64_t> stack;
+    m_mon.Data().GetStack(p.c0, p.c1, p.c2, stack);
     std::wstring title = L"송신 위치 - " + MsgName(p.message) +
                          Fmt(L"  (스레드 %u, %ls건)", p.tid, FmtCount(p.count).c_str());
-    m_sourceWnd.ShowCall(&m_mon.Symbols(), addrs, title);
+    m_sourceWnd.ShowCall(&m_mon.Symbols(), stack, title);
 }
 
 void CMainFrame::OnClickLog(NMHDR*, LRESULT* pResult)

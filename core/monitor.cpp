@@ -175,6 +175,10 @@ void Monitor::ThreadLoop()
             if (!batch.empty() || lost) m_an.Add(batch.empty() ? NULL : batch.data(), batch.size(), lost);
             m_an.Tick(now);
             WarmSymbols(batch);
+        } else {
+            // 호출 스택은 대상이 한 번만 보내므로 일시 정지 중에도 받아 둔다.
+            for (size_t i = 0; i < batch.size(); i++)
+                if (batch[i].type == MQM_REC_STACK) m_an.Add(&batch[i], 1, 0);
         }
 
         // 2) 대상 종료 확인
@@ -266,6 +270,8 @@ void Monitor::FillLog(LogData& d, std::vector<MqmRecord>& recs)
     m_an.GetThresholds(d.thrWaitMs, d.thrDurMs);
     d.exe = m_exe;
     d.recs.swap(recs);
+    // 호출 스택의 뒷부분은 처음 한 번만 오므로 저장 구간 밖에 있을 수 있다. 알고 있는 것을 끝에 덧붙인다.
+    if (!d.recs.empty()) m_an.GetStackRecords(d.recs.back().qpc, d.recs);
     m_sym.GetModules(d.modules);
 
     std::set<uint64_t> addrs;
@@ -276,6 +282,12 @@ void Monitor::FillLog(LogData& d, std::vector<MqmRecord>& recs)
             if (r.dur) addrs.insert(r.dur);
             if (r.c1) addrs.insert(r.c1);
             if (r.c2) addrs.insert(r.c2);
+        } else if (r.type == MQM_REC_STACK) {
+            uint64_t f[MQM_STACK_PER_REC];
+            MqmStackGet(&r, f);
+            for (int k = 0; k < MQM_STACK_PER_REC; k++)
+                if (f[k]) addrs.insert(f[k]);
+            continue;
         }
         if (r.type != MQM_REC_PROBE && r.type != MQM_REC_GAP && r.message >= 0x0400) ids.insert(r.message);
     }
