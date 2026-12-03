@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 #define MQM_MAGIC        0x314D514Du   // 'MQM1'
-#define MQM_VERSION      3u
+#define MQM_VERSION      4u
 #define MQM_HEADER_BYTES 4096u
 #define MQM_RING_BITS    17
 #define MQM_RING_SIZE    (1u << MQM_RING_BITS)
@@ -26,7 +26,9 @@ enum MqmRecType {
     MQM_REC_PROBE = 4,  // 프로브 도착 (큐 깊이 표본)
     MQM_REC_GAP   = 5,  // 메시지와 무관하게 펌프 밖에서 보낸 시간 (OnIdle 등)
     MQM_REC_STACK = 6,  // POST 호출 스택의 뒷부분 (호출 위치마다 한 번만 보낸다)
-    MQM_REC_SAMPLE = 7  // 오래 걸리는 처리 도중에 모니터가 밖에서 채집한 호출 스택 (대상은 만들지 않는다)
+    MQM_REC_SAMPLE = 7, // 오래 걸리는 처리 도중에 모니터가 밖에서 채집한 호출 스택 (대상은 만들지 않는다)
+    MQM_REC_POSTCNT = 8 // 어떤 구간에 성공한 post 수 (메시지 ID별). 모니터가 카운터 표를 읽어 만든다.
+                        //   qpc = 구간 시작, dur = 구간 길이, message = ID, wParam = 건수
 };
 
 // 레코드 플래그
@@ -131,6 +133,20 @@ struct MqmProbeSlot {
     volatile LONG64 postCount;  // 그때의 dequeueCount
 };
 
+// 성공한 post 수 (메시지 ID별). 대상 안의 어느 스레드든 감시 중인 스레드로 post하면 올린다.
+// 지금 큐에 무엇이 몇 건 있는지 추정하는 데 쓴다. 레코드를 만들지 않으므로 부담이 거의 없다.
+#define MQM_POSTCNT_SLOTS 256
+#define MQM_POSTCNT_TRIES 16          // 칸이 겹치면 이만큼까지 옆 칸을 본다
+#define MQM_POSTCNT_OTHER 0xFFFFFFFFu // 표에 자리가 없어 따로 세지 못한 메시지를 뭉뚱그린 ID
+struct MqmPostCnt {
+    volatile LONG key;  // 메시지 ID + 1 (0 = 빈 칸). 한 번 정해지면 세션 동안 바뀌지 않는다.
+    volatile LONG ok;   // 성공한 post 수 (32비트로 돌며, 읽는 쪽은 차이만 본다)
+};
+static inline uint32_t MqmPostCntIndex(uint32_t msg)
+{
+    return ((msg * 2654435761u) >> 16) & (MQM_POSTCNT_SLOTS - 1);
+}
+
 struct MqmHeader {
     uint32_t magic;
     uint32_t version;
@@ -163,6 +179,11 @@ struct MqmHeader {
     // 대상 쪽 부담을 줄이려고 잠금 없이 쓴다. 읽는 쪽은 두 번 읽어 같은 값인지 확인한다.
     volatile LONG64 gapStartQpc;   // 펌프 밖에서 보내는 시간
     volatile LONG64 sentStartQpc;  // 다른 스레드가 보낸 메시지 (가장 바깥 것)
+    // 성공한 post 수
+    volatile LONG64 cntStartQpc;   // DLL이 세기 시작한 시각
+    volatile LONG   postCntOther;  // 표에 자리가 없던 메시지
+    uint32_t        pad2;
+    MqmPostCnt      postCnt[MQM_POSTCNT_SLOTS];
 };
 
 #pragma pack(pop)

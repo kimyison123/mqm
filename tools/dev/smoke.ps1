@@ -77,5 +77,47 @@ foreach ($bits in 64, 32) {
     }
 }
 
+# 큐 내용 추정값을 실제 값과 견준다. testtarget jam은 처리보다 빨리 post해 큐가 한도까지 밀리고,
+# 실제로 밀린 수(보낸 수 - 처리한 수)를 0.2초마다 파일에 적는다. 송신자 추적 없이 맞아야 한다.
+function ToSec($text) { $p = $text.Split(':'); return [int]$p[0] * 3600 + [int]$p[1] * 60 + [double]$p[2] }
+foreach ($bits in 64, 32) {
+    $exe = "$Bin\testtarget$bits.exe"
+    if (-not (Test-Path $exe)) { continue }
+    Write-Host "===== ${bits}비트 / 큐 내용 추정값과 실제 값 ====="
+    $file = Join-Path $env:TEMP "mqm_jam_$bits.txt"
+    Remove-Item $file -ErrorAction SilentlyContinue
+    $target = Start-Process -FilePath $exe -ArgumentList "jam", "40", "`"$file`"" -PassThru
+    Start-Sleep -Seconds 2
+    $out = & "$Bin\mqmcli$bits.exe" attach $target.Id --sec 14 --queue --nocapture --nosample 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    if (-not $target.HasExited) { Stop-Process -Id $target.Id -Force }
+    if ($code -ne 0) { Write-Host $out; Write-Host "실패: mqmcli 종료 코드 $code"; $failed = $true; continue }
+
+    $truth = @()
+    foreach ($line in (Get-Content $file -ErrorAction SilentlyContinue)) {
+        $m = [regex]::Match($line, '^(\d\d:\d\d:\d\d\.\d+) total=(\d+) .*fail=(\d+)')
+        if ($m.Success) { $truth += ,@((ToSec $m.Groups[1].Value), [int]$m.Groups[2].Value, [int]$m.Groups[3].Value) }
+    }
+    $rows = [regex]::Matches($out, '\[큐\] (\d\d:\d\d:\d\d\.\d+)\s+기준 ([\d.]+)초 전 합계 (\d+) / 지금 추정 (\d+)( 이상)?')
+    if ($truth.Count -eq 0 -or $rows.Count -eq 0) { Write-Host $out; Write-Host "실패: 비교할 값이 없음"; $failed = $true; continue }
+    Write-Host ("{0,-14} {1,8} {2,12} {3,8} {4,18} {5,10}" -f "시각", "실제", "지금(추정)", "차이", "과거 시점의 건수", "post 실패")
+    $last = $null
+    foreach ($r in $rows) {
+        $t = ToSec $r.Groups[1].Value
+        $near = $truth | Sort-Object { [math]::Abs($_[0] - $t) } | Select-Object -First 1
+        $est = [int]$r.Groups[4].Value
+        $lower = $r.Groups[5].Success
+        Write-Host ("{0,-14} {1,8} {2,12} {3,8} {4,18} {5,10}" -f $r.Groups[1].Value, $near[1], ("$est" + $(if ($lower) { "+" } else { "" })),
+            ($est - $near[1]), ("{0} ({1}초 전)" -f $r.Groups[3].Value, $r.Groups[2].Value), $near[2])
+        $last = @{ est = $est; real = $near[1]; lower = $lower }
+    }
+    $tol = [math]::Max(100, $last.real * 0.03)
+    if ($last.lower) { Write-Host "실패: 끝까지 하한값(이상)으로 남아 있음"; $failed = $true }
+    elseif ([math]::Abs($last.est - $last.real) -gt $tol) {
+        Write-Host "실패: 추정 $($last.est)건, 실제 $($last.real)건 (허용 오차 $([int]$tol)건)"
+        $failed = $true
+    }
+}
+
 if ($failed) { exit 1 }
 Write-Host "동작 확인 통과"

@@ -249,6 +249,7 @@ static void TryAttach(DWORD tid)
     h->hookMask = g_hookMask;
     h->hookError = g_hookError;
 
+    InterlockedExchange64(&h->cntStartQpc, (LONG64)Qpc());
     InterlockedExchange(&g_attached, 1);
     InterlockedExchange(&h->state, MQM_STATE_ATTACHED);
 }
@@ -659,10 +660,31 @@ static void EmitStackTail(void* caller, uint64_t c0, uint64_t c1, uint64_t c2)
     }
 }
 
-static void TracePost(HWND hwnd, DWORD threadId, bool threadPost, UINT msg, WPARAM wp, LPARAM lp,
-                      BOOL ok, DWORD err, void* caller)
+// 성공한 post를 메시지 ID별로 센다. 여러 스레드가 동시에 부른다.
+static inline void CountPost(MqmHeader* h, UINT msg)
+{
+    LONG key = (LONG)(msg + 1);
+    uint32_t i = MqmPostCntIndex(msg);
+    for (int n = 0; n < MQM_POSTCNT_TRIES; n++, i = (i + 1) & (MQM_POSTCNT_SLOTS - 1)) {
+        MqmPostCnt* c = &h->postCnt[i];
+        LONG k = c->key;
+        if (k == 0) k = InterlockedCompareExchange(&c->key, key, 0);
+        if (k == key || k == 0) {
+            InterlockedIncrement(&c->ok);
+            return;
+        }
+    }
+    InterlockedIncrement(&h->postCntOther);
+}
+
+// post 호출 1건. 감시 중인 스레드로 가는 것만 본다. 성공한 것은 항상 세고, 송신자 추적이 켜져 있으면 기록도 남긴다.
+static void OnPost(HWND hwnd, DWORD threadId, bool threadPost, UINT msg, WPARAM wp, LPARAM lp,
+                   BOOL ok, DWORD err, void* caller)
 {
     MqmHeader* h = g_hdr;
+    if (!h) return;
+    bool trace = (h->options & MQM_OPT_POSTTRACE) != 0;
+    if (!ok && !trace) return;
     DWORD self = GetCurrentThreadId();
     DWORD target;
     if (threadPost) {
@@ -675,6 +697,8 @@ static void TracePost(HWND hwnd, DWORD threadId, bool threadPost, UINT msg, WPAR
         target = GetWindowThreadProcessId(hwnd, NULL);
     }
     if (target != g_tid || msg == g_probeMsg) return;
+    if (ok) CountPost(h, msg);
+    if (!trace) return;
 
     MqmRecord r;
     ZeroRec(r);
@@ -708,18 +732,13 @@ static void TracePost(HWND hwnd, DWORD threadId, bool threadPost, UINT msg, WPAR
     if (r.c2 != 0) EmitStackTail(caller, r.dur, r.c1, r.c2);
 }
 
-static inline bool TraceOn()
-{
-    return g_attached && (g_hdr->options & MQM_OPT_POSTTRACE);
-}
-
 static BOOL WINAPI Hook_PostMessageW(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     void* caller = MQM_RETADDR();
     BOOL r = g_oPostMessageW(hwnd, msg, wp, lp);
-    if (TraceOn()) {
+    if (g_attached) {
         DWORD e = GetLastError();
-        TracePost(hwnd, 0, false, msg, wp, lp, r, e, caller);
+        OnPost(hwnd, 0, false, msg, wp, lp, r, e, caller);
         SetLastError(e);
     }
     return r;
@@ -728,9 +747,9 @@ static BOOL WINAPI Hook_PostMessageA(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     void* caller = MQM_RETADDR();
     BOOL r = g_oPostMessageA(hwnd, msg, wp, lp);
-    if (TraceOn()) {
+    if (g_attached) {
         DWORD e = GetLastError();
-        TracePost(hwnd, 0, false, msg, wp, lp, r, e, caller);
+        OnPost(hwnd, 0, false, msg, wp, lp, r, e, caller);
         SetLastError(e);
     }
     return r;
@@ -739,9 +758,9 @@ static BOOL WINAPI Hook_PostThreadMessageW(DWORD tid, UINT msg, WPARAM wp, LPARA
 {
     void* caller = MQM_RETADDR();
     BOOL r = g_oPostThreadMessageW(tid, msg, wp, lp);
-    if (TraceOn()) {
+    if (g_attached) {
         DWORD e = GetLastError();
-        TracePost(NULL, tid, true, msg, wp, lp, r, e, caller);
+        OnPost(NULL, tid, true, msg, wp, lp, r, e, caller);
         SetLastError(e);
     }
     return r;
@@ -750,9 +769,9 @@ static BOOL WINAPI Hook_PostThreadMessageA(DWORD tid, UINT msg, WPARAM wp, LPARA
 {
     void* caller = MQM_RETADDR();
     BOOL r = g_oPostThreadMessageA(tid, msg, wp, lp);
-    if (TraceOn()) {
+    if (g_attached) {
         DWORD e = GetLastError();
-        TracePost(NULL, tid, true, msg, wp, lp, r, e, caller);
+        OnPost(NULL, tid, true, msg, wp, lp, r, e, caller);
         SetLastError(e);
     }
     return r;

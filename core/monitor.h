@@ -89,6 +89,7 @@ private:
     void ThreadLoop();
     static DWORD WINAPI SampleEntry(LPVOID p);
     void SampleLoop();
+    void PollPostCounts();
     void FillLog(LogData& d, std::vector<MqmRecord>& recs);
     void WarmSymbols(const std::vector<MqmRecord>& batch);
     std::wstring CaptureDir();
@@ -116,6 +117,11 @@ private:
     bool     m_queueFull;
     // 스택 채집 (채집 스레드가 쓰고 상태 표시가 읽는다)
     volatile LONG64 m_sampleCount, m_sampleSumStopUs;
+    // 대상이 세는 post 수 (메시지 ID별)를 읽어 온 마지막 값. 읽기 스레드만 쓴다.
+    uint32_t m_cntPrev[MQM_POSTCNT_SLOTS];
+    uint32_t m_cntOtherPrev;
+    uint64_t m_cntPollQpc;
+    bool     m_cntBegun;
     volatile LONG   m_sampleMaxStopUs;
     bool     m_capPending;
     uint64_t m_capQpc;

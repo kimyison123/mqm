@@ -62,15 +62,20 @@ struct QueueItem {
     uint32_t message;
     uint32_t count;          // 기준 시각에 큐에 있던 수
     uint64_t oldestPostQpc;  // 그중 가장 먼저 보낸 것의 시각
-    int64_t  liveCount;      // 지금 큐에 있다고 추정한 수 (post 추적 기준)
+    int64_t  liveCount;      // 지금 큐에 있다고 추정한 수
 };
 
+// 큐 내용. 값이 두 가지다.
+//   지금:      가장 최근에 꺼낸 메시지보다 나중에 post된 수. 큐는 넣은 순서대로 나오므로 그것들은 아직 큐에 있다.
+//              대상 프로세스 안에서 보낸 것만 셀 수 있고, 세기 시작하기 전에 쌓인 것은 다 빠질 때까지 모른다.
+//   기준 시각: 그 시각에 큐에 있던 것. 꺼낸 기록으로 되짚으므로 정확하지만 큐 대기 시간만큼 과거의 모습이다.
 struct QueueSnapshot {
     uint64_t atQpc;          // 기준 시각 (0 = 아직 알 수 없음)
     uint32_t total;          // 기준 시각에 큐에 있던 전체 수
-    bool     liveKnown;      // post 추적 기록이 있어 '지금' 값을 추정할 수 있다
+    bool     liveKnown;      // post 수를 세고 있어 '지금' 값을 추정할 수 있다
+    bool     liveExact;      // 세기 시작하기 전에 쌓인 메시지가 다 빠졌다 (false면 liveTotal은 하한)
     int64_t  liveTotal;
-    std::vector<QueueItem> items;  // 건수가 많은 순
+    std::vector<QueueItem> items;  // 지금 값이 큰 순 (모르면 기준 시각 값이 큰 순)
 };
 
 // 오래 걸리는 처리 도중에 채집한 호출 스택 1건
@@ -116,6 +121,13 @@ public:
     // atQpc 시각에 큐에 쌓여 있던 메시지를 종류별로 센다. 0이면 알 수 있는 가장 최근 시각.
     // 큐에서 꺼낸 뒤에야 "언제 보냈는지"를 알 수 있으므로, 기준 시각은 현재보다 큐 대기 시간만큼 늦다.
     void GetQueueSnapshot(uint64_t atQpc, QueueSnapshot& out);
+    // 지금 큐에 있다고 추정한 전체 수만 구한다 (상태 표시용). 알 수 없으면 false.
+    bool GetLiveQueue(int64_t& total, bool& exact);
+    // 성공한 post 수를 받는다 (메시지 ID별, [qpc0, qpc1] 사이에 count건). 시간순으로 들어온다.
+    void BeginPostCounts(uint64_t startQpc);  // 대상이 세기 시작한 시각. 이 뒤로는 POST 레코드로 세지 않는다.
+    void AddPostCount(uint64_t qpc0, uint64_t qpc1, uint32_t message, uint32_t count);
+    // [qpcFrom, qpcTo]에 걸친 post 수를 레코드로 되돌린다 (기록 파일에 함께 저장하는 용도).
+    void GetPostCountRecords(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MqmRecord>& out);
     // 송신자의 호출 스택 (c0가 PostMessage를 부른 곳, 뒤로 갈수록 위). 훅이 보낸 뒷부분이 있으면 이어 붙인다.
     void GetStack(uint64_t c0, uint64_t c1, uint64_t c2, std::vector<uint64_t>& out);
     // 알고 있는 호출 스택 뒷부분을 레코드로 되돌린다 (기록 파일에 함께 저장하는 용도).
@@ -161,6 +173,8 @@ private:
     void PushSample(const StackSample& s);
     size_t SampleLower(uint64_t qpc) const;  // qpc 이상인 첫 표본의 위치
     uint64_t PostQpc(const MqmRecord& r) const;  // 메시지를 보낸 시각 (추정)
+    bool FindFrontier(uint64_t& frontier) const;  // 가장 최근에 꺼낸 (큐를 거친) 메시지를 보낸 시각
+    void LiveCounts(bool found, uint64_t frontier, std::map<uint32_t, double>& live) const;
 
     CsLock   m_lock;
     int64_t  m_freq;
@@ -170,14 +184,22 @@ private:
     double   m_thrDurMs;
     uint64_t m_thrDurTicks;
 
-    std::map<uint32_t, int64_t> m_liveBal;  // 추적된 post 수 - 꺼낸 수 (메시지별, 0 아래로 내려가지 않음)
-    uint64_t m_liveStartQpc;                // 첫 post 기록의 시각 (0 = post 추적 기록 없음)
     std::map<uint64_t, std::vector<uint64_t> > m_stacks;  // MqmStackKey -> c2 위의 호출 주소
     std::deque<StackSample> m_samples;  // 시간순
     uint64_t m_sampleSeq, m_sampleClearSeq;
     StackSample m_pendSample;           // 파일에서 읽는 중인 표본 (조각을 모으는 중)
     uint32_t m_pendTotal;
     std::deque<uint64_t> m_dqTimes;  // 최근에 큐에서 꺼낸 posted 메시지의 시각 (큐 깊이 계산용)
+    // 성공한 post 수 (시간순). 카운터 표에서 온 것이 없으면 POST 레코드(송신자 추적, 예전 기록 파일)로 채운다.
+    struct PostCnt {
+        uint64_t qpc0, qpc1;
+        uint32_t message, count;
+    };
+    std::deque<PostCnt> m_postCnts;
+    uint64_t m_cntStartQpc;  // 세기 시작한 시각 (0 = 세지 않음)
+    bool     m_cntNative;    // 카운터 표에서 받고 있다
+    uint64_t m_lastPostRecQpc;  // 마지막 POST 레코드의 시각 (있으면 시계열의 post 수는 그쪽에서 센다)
+    void PushPostCount(uint64_t qpc0, uint64_t qpc1, uint32_t message, uint32_t count);
 
     std::vector<MqmRecord> m_hist;
     size_t   m_histCap, m_histHead, m_histCount;

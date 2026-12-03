@@ -201,6 +201,12 @@ bool Session::Attach(DWORD pid, DWORD tid, const SessionOptions& opt, std::wstri
     InterlockedExchange64(&m_hdr->gapStartQpc, 0);
     InterlockedExchange64(&m_hdr->sentStartQpc, 0);
     for (int i = 0; i < MQM_PROBE_SLOTS; i++) InterlockedExchange(&m_hdr->probes[i].id, 0);
+    InterlockedExchange64(&m_hdr->cntStartQpc, 0);
+    InterlockedExchange(&m_hdr->postCntOther, 0);
+    for (int i = 0; i < MQM_POSTCNT_SLOTS; i++) {
+        InterlockedExchange(&m_hdr->postCnt[i].key, 0);
+        InterlockedExchange(&m_hdr->postCnt[i].ok, 0);
+    }
     InterlockedExchange(&m_hdr->sessionId, session);  // 마지막에 쓴다
     m_readSeq = 0;
     m_stuck = 0;

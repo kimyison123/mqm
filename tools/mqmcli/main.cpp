@@ -133,16 +133,22 @@ static void PrintSummary(Monitor& mon)
     an.GetPostStats(posts);
     QueueSnapshot snap;
     an.GetQueueSnapshot(0, snap);
-    if (snap.atQpc != 0) {
-        Out(Fmt(L"\n== 큐 내용 (%ls 기준, 합계 %ls건%ls) ==\n", an.WallTime(snap.atQpc).c_str(),
-                FmtCount(snap.total).c_str(),
-                snap.liveKnown ? Fmt(L", 마지막 시점 추정 %ls건", FmtCount((uint64_t)snap.liveTotal).c_str()).c_str() : L""));
+    if (snap.atQpc != 0 || snap.liveKnown) {
+        // 마지막 시점: 대상이 센 post 수로 추정한 그때 큐의 모습. 과거 시점: 꺼낸 기록으로 되짚은 값 (큐 대기 시간만큼 과거).
+        std::wstring head = L"\n== 큐 내용 (";
+        if (snap.liveKnown)
+            head += Fmt(L"마지막 시점 추정 %ls건%ls", FmtCount((uint64_t)snap.liveTotal).c_str(),
+                        snap.liveExact ? L"" : L" 이상");
+        if (snap.atQpc != 0)
+            head += Fmt(L"%ls%ls 시점에는 %ls건", snap.liveKnown ? L" / " : L"", an.WallTime(snap.atQpc).c_str(),
+                        FmtCount(snap.total).c_str());
+        Out(head + L") ==\n");
         for (size_t i = 0; i < snap.items.size() && i < 10; i++) {
             const QueueItem& q = snap.items[i];
             double oldest = q.count ? an.TicksToMs(snap.atQpc - q.oldestPostQpc) : 0.0;
-            Out(Fmt(L"%-28ls %8ls건  가장 오래 기다린 것 %8.0f ms  마지막 시점 추정 %ls\n", MsgName(q.message).c_str(),
-                    FmtCount(q.count).c_str(), oldest,
-                    snap.liveKnown ? FmtCount((uint64_t)q.liveCount).c_str() : L"-"));
+            std::wstring name = q.message == MQM_POSTCNT_OTHER ? std::wstring(L"(그 밖의 메시지)") : MsgName(q.message);
+            Out(Fmt(L"%-28ls 마지막 시점 추정 %8ls건   과거 시점 %8ls건 (가장 오래 기다린 것 %6.0f ms)\n", name.c_str(),
+                    snap.liveKnown ? FmtCount((uint64_t)q.liveCount).c_str() : L"-", FmtCount(q.count).c_str(), oldest));
         }
     }
 
@@ -252,7 +258,7 @@ static int CmdAttach(int argc, wchar_t** argv)
             mon.TargetExe().c_str(), pid, tid, mon.GetStatus().hookMask,
             mon.GetStatus().getMsgHook ? L"유지" : L"걷어 냄", cfg.opt.sent ? L"켬" : L"끔"));
     if (!mon.Warning().empty()) Out(L"경고: " + mon.Warning() + L"\n");
-    Out(L" 초   꺼냄/s  post/s  최대대기(ms)  최대처리(ms)  점유%  Sent%  밖%  큐깊이  처리 중\n");
+    Out(L" 초   꺼냄/s  post/s  최대대기(ms)  최대처리(ms)  점유%  Sent%  밖%  큐깊이  지금큐  처리 중\n");
 
     for (int s = 0; s < sec; s++) {
         Sleep(1000);
@@ -287,9 +293,14 @@ static int CmdAttach(int argc, wchar_t** argv)
             long long lower = st.probePendingDequeued > depth ? (long long)st.probePendingDequeued : (long long)depth;
             depthText = Fmt(L">=%lld", lower);
         }
-        Out(Fmt(L"%3d %8u %7u %13u %13ls %5.1f %6.1f %4.1f %7ls  %ls\n", s + 1, dq, posted, maxWait,
+        // 지금 큐에 있는 수 (대상이 센 post 수로 추정). 연결 전에 쌓인 것이 남아 있으면 하한이라 +를 붙인다.
+        std::wstring liveText = L"-";
+        int64_t liveTotal = 0;
+        bool liveExact = false;
+        if (mon.Data().GetLiveQueue(liveTotal, liveExact)) liveText = Fmt(L"%lld%ls", (long long)liveTotal, liveExact ? L"" : L"+");
+        Out(Fmt(L"%3d %8u %7u %13u %13ls %5.1f %6.1f %4.1f %7ls %7ls  %ls\n", s + 1, dq, posted, maxWait,
                 FmtMs(maxDur / 1000.0).c_str(), busy * 100.0 / window, sent * 100.0 / window,
-                gap * 100.0 / window, depthText.c_str(), cur.c_str()));
+                gap * 100.0 / window, depthText.c_str(), liveText.c_str(), cur.c_str()));
         if (showQueue) {
             // 큐 내용 추정값을 실제 값과 견주어 볼 수 있게 초마다 찍는다.
             QueueSnapshot q;
@@ -303,7 +314,7 @@ static int CmdAttach(int argc, wchar_t** argv)
                 uint64_t nowQ = QpcNow();
                 line += Fmt(L"기준 %.1f초 전 합계 %u", nowQ > q.atQpc ? mon.Data().TicksToMs(nowQ - q.atQpc) / 1000.0 : 0.0,
                             q.total);
-                if (q.liveKnown) line += Fmt(L" / 지금 추정 %lld", (long long)q.liveTotal);
+                if (q.liveKnown) line += Fmt(L" / 지금 추정 %lld%ls", (long long)q.liveTotal, q.liveExact ? L"" : L" 이상");
                 for (size_t i = 0; i < q.items.size() && i < 4; i++)
                     line += Fmt(L"  [%ls %u/%lld]", MsgName(q.items[i].message).c_str(), q.items[i].count,
                                 (long long)q.items[i].liveCount);

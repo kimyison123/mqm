@@ -264,10 +264,11 @@ void CMainFrame::CreateLists()
     m_listQueue.SetExtendedStyle(ex);
     m_listQueue.SetFont(&m_font);
     m_listQueue.InsertColumn(0, L"메시지", LVCFMT_LEFT, Dpi(360));
-    m_listQueue.InsertColumn(1, L"쌓인 건수", LVCFMT_RIGHT, Dpi(100));
-    m_listQueue.InsertColumn(2, L"비율(%)", LVCFMT_RIGHT, Dpi(80));
-    m_listQueue.InsertColumn(3, L"가장 오래 기다린 것(ms)", LVCFMT_RIGHT, Dpi(160));
-    m_listQueue.InsertColumn(4, L"지금 (추정)", LVCFMT_RIGHT, Dpi(140));
+    m_listQueue.InsertColumn(1, L"지금 (추정)", LVCFMT_RIGHT, Dpi(120));
+    m_listQueue.InsertColumn(2, L"비율(%)", LVCFMT_RIGHT, Dpi(70));
+    m_listQueue.InsertColumn(3, L"과거 시점의 건수", LVCFMT_RIGHT, Dpi(120));
+    m_listQueue.InsertColumn(4, L"가장 오래 기다린 것(ms)", LVCFMT_RIGHT, Dpi(160));
+    m_listQueue.InsertColumn(5, L"과거 시점", LVCFMT_LEFT, Dpi(260));
 
     m_listPost.Create(style, r, this, IDC_LIST_POST);
     m_listPost.SetExtendedStyle(ex);
@@ -751,17 +752,28 @@ void CMainFrame::UpdateInfo()
         if (st.queueFull) {
             line2 = Fmt(L"큐가 가득 참 (한도 %ls건) - 지금 보내는 PostMessage는 실패합니다",
                         FmtCount((uint64_t)kQueueLimit).c_str());
-        } else if (t.lastDepth >= 0) {
-            // 깊이는 "그 메시지를 보낸 시점" 기준이라 큐가 밀릴수록 늦게 알게 된다.
-            uint64_t now = QpcNow();
-            double ageMs = now > t.lastDepthQpc ? an.TicksToMs(now - t.lastDepthQpc) : 0.0;
-            line2 = Fmt(L"큐 깊이 %ls건", FmtCount((uint64_t)t.lastDepth).c_str());
-            if (ageMs >= 500.0) line2 += Fmt(L" (%.1f초 전 기준)", ageMs / 1000.0);
-            line2 += Fmt(L", 최대 %ls건", FmtCount((uint64_t)(t.maxDepth > 0 ? t.maxDepth : 0)).c_str());
-            if (st.probePending && st.probePendingMs > 500.0)
-                line2 += Fmt(L"   |   큐 지연 %.1f초 이상", st.probePendingMs / 1000.0);
         } else {
-            line2 = m_cfg.probeIntervalMs > 0 ? L"큐 깊이 측정 중" : L"큐 깊이 프로브 꺼짐";
+            // 지금 값: 대상 안에서 성공한 post 수로 추정한다 (다른 프로세스가 보낸 것은 못 센다).
+            int64_t liveTotal = 0;
+            bool liveExact = false;
+            if (an.GetLiveQueue(liveTotal, liveExact))
+                line2 = Fmt(L"지금 큐에 %ls건%ls (추정)", FmtCount((uint64_t)liveTotal).c_str(), liveExact ? L"" : L" 이상");
+            if (t.lastDepth >= 0) {
+                // 깊이는 "그 메시지를 보낸 시점" 기준이라 큐가 밀릴수록 늦게 알게 된다.
+                uint64_t now = QpcNow();
+                double ageMs = now > t.lastDepthQpc ? an.TicksToMs(now - t.lastDepthQpc) : 0.0;
+                if (!line2.empty()) line2 += L"   |   ";
+                if (line2.empty() || ageMs >= 500.0) {
+                    line2 += Fmt(L"큐 깊이 %ls건", FmtCount((uint64_t)t.lastDepth).c_str());
+                    if (ageMs >= 500.0) line2 += Fmt(L" (%.1f초 전 기준)", ageMs / 1000.0);
+                    line2 += L", ";
+                }
+                line2 += Fmt(L"최대 %ls건", FmtCount((uint64_t)(t.maxDepth > 0 ? t.maxDepth : 0)).c_str());
+                if (st.probePending && st.probePendingMs > 500.0)
+                    line2 += Fmt(L"   |   큐 지연 %.1f초 이상", st.probePendingMs / 1000.0);
+            } else if (line2.empty()) {
+                line2 = m_cfg.probeIntervalMs > 0 ? L"큐 깊이 측정 중" : L"큐 깊이 프로브 꺼짐";
+            }
         }
         if (st.curActive && st.curElapsedMs >= 100.0)
             line2 += Fmt(L"   |   처리 중: %ls %.0f ms째", MsgName(st.curMessage).c_str(), st.curElapsedMs);
@@ -1165,46 +1177,55 @@ void CMainFrame::OnGetDispInfoPost(NMHDR* pNMHDR, LRESULT* pResult)
     lstrcpynW(di->item.pszText, s.c_str(), di->item.cchTextMax);
 }
 
+// 큐 내용 탭. 값이 두 가지다.
+//   지금 (추정): 대상이 센 "성공한 post 수"로 계산한 지금 큐의 모습. 대상 프로세스 안에서 보낸 것만 센다.
+//   과거 시점:   꺼낸 기록으로 되짚은 그 시각의 큐. 정확하지만 큐 대기 시간만큼 과거다.
 std::wstring CMainFrame::QueueText(size_t row, int col)
 {
     Analyzer& an = m_mon.Data();
     const QueueSnapshot& q = m_queue;
-    // '지금' 값은 PostMessage 송신자 추적 기록이 있어야 알 수 있다.
-    bool liveShown = q.liveKnown && (m_mon.IsOffline() || m_cfg.opt.postTrace);
+    bool liveShown = q.liveKnown;
 
     if (row == 0) {  // 합계
         switch (col) {
         case 0: {
-            if (q.atQpc == 0) return L"(전체)  아직 큐에서 꺼낸 메시지가 없습니다";
-            std::wstring s = L"(전체)  " + an.WallTime(q.atQpc) + L" 기준";
+            std::wstring s = L"(전체)";
+            if (liveShown && !q.liveExact)
+                s += m_mon.IsOffline() ? L"  기록을 시작하기 전에 쌓인 메시지는 세지 못함"
+                                       : L"  연결하기 전에 쌓인 메시지는 다 빠질 때까지 세지 못함";
+            return s;
+        }
+        case 1:
+            if (!liveShown) return L"";
+            return FmtCount((uint64_t)q.liveTotal) + (q.liveExact ? L"" : L" 이상");
+        case 2: return (liveShown && q.liveTotal) ? L"100.0" : L"";
+        case 3: return q.atQpc ? FmtCount(q.total) : L"";
+        case 5: {
+            if (q.atQpc == 0) return L"아직 큐에서 꺼낸 메시지가 없음";
+            std::wstring s = an.WallTime(q.atQpc);
             if (m_queueAtQpc != 0) {
                 s += L"  [그래프에서 고른 시각]";
             } else if (IsLive()) {
                 // 큐에서 꺼내져야 알 수 있으므로 큐 대기 시간만큼 과거의 모습이다.
                 uint64_t now = QpcNow();
                 double age = now > q.atQpc ? an.TicksToMs(now - q.atQpc) : 0.0;
-                if (age >= 100.0) s += Fmt(L" (%.1f초 전)", age / 1000.0);
+                if (age >= 100.0) s += Fmt(L"  (%.1f초 전)", age / 1000.0);
             }
             return s;
         }
-        case 1: return q.atQpc ? FmtCount(q.total) : L"";
-        case 2: return q.total ? L"100.0" : L"";
-        case 4:
-            if (liveShown) return FmtCount((uint64_t)q.liveTotal);
-            return IsLive() ? L"송신자 추적 필요" : L"";
         default: return L"";
         }
     }
     if (row - 1 >= q.items.size()) return L"";
     const QueueItem& it = q.items[row - 1];
     switch (col) {
-    case 0: return MsgName(it.message);
-    case 1: return FmtCount(it.count);
-    case 2: return q.total ? Fmt(L"%.1f", it.count * 100.0 / q.total) : L"";
-    case 3:
+    case 0: return it.message == MQM_POSTCNT_OTHER ? std::wstring(L"(그 밖의 메시지)") : MsgName(it.message);
+    case 1: return liveShown ? FmtCount((uint64_t)it.liveCount) : L"";
+    case 2: return (liveShown && q.liveTotal) ? Fmt(L"%.1f", it.liveCount * 100.0 / (double)q.liveTotal) : L"";
+    case 3: return q.atQpc ? FmtCount(it.count) : L"";
+    case 4:
         if (it.count == 0 || q.atQpc < it.oldestPostQpc) return L"";
         return Fmt(L"%.0f", an.TicksToMs(q.atQpc - it.oldestPostQpc));
-    case 4: return liveShown ? FmtCount((uint64_t)it.liveCount) : L"";
     default: return L"";
     }
 }
@@ -1224,6 +1245,7 @@ void CMainFrame::OnDblClkQueue(NMHDR* pNMHDR, LRESULT* pResult)
     NMITEMACTIVATE* ia = reinterpret_cast<NMITEMACTIVATE*>(pNMHDR);
     *pResult = 0;
     if (ia->iItem < 1 || (size_t)(ia->iItem - 1) >= m_queue.items.size()) return;
+    if (m_queue.items[ia->iItem - 1].message == MQM_POSTCNT_OTHER) return;
     SetMessageFilter(m_queue.items[ia->iItem - 1].message);
 }
 

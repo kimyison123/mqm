@@ -53,6 +53,10 @@ bool Monitor::Start(DWORD pid, DWORD tid, const MonitorConfig& cfg, std::wstring
         m_probes.clear();
     }
     m_queueFull = false;
+    memset(m_cntPrev, 0, sizeof(m_cntPrev));
+    m_cntOtherPrev = 0;
+    m_cntPollQpc = 0;
+    m_cntBegun = false;
     m_capPending = false;
     m_capCooldownUntil = 0;
     m_capCount = 0;
@@ -153,6 +157,36 @@ void Monitor::WarmSymbols(const std::vector<MqmRecord>& batch)
     }
 }
 
+// 대상이 메시지 ID별로 세어 둔 "성공한 post 수"를 읽어, 지난번 뒤로 늘어난 만큼을 분석기에 넘긴다.
+void Monitor::PollPostCounts()
+{
+    MqmHeader* h = m_sess.Header();
+    if (!h) return;
+    if (!m_cntBegun) {
+        uint64_t start = (uint64_t)ReadI64(&h->cntStartQpc);
+        if (!start) return;  // DLL이 아직 세기 시작하지 않았다
+        m_an.BeginPostCounts(start);
+        m_cntPollQpc = start;
+        m_cntBegun = true;
+    }
+    uint64_t now = QpcNow();
+    for (int i = 0; i < MQM_POSTCNT_SLOTS; i++) {
+        LONG key = h->postCnt[i].key;
+        if (!key) continue;
+        uint32_t ok = (uint32_t)h->postCnt[i].ok;
+        uint32_t d = ok - m_cntPrev[i];
+        if (!d) continue;
+        m_cntPrev[i] = ok;
+        m_an.AddPostCount(m_cntPollQpc, now, (uint32_t)key - 1, d);
+    }
+    uint32_t other = (uint32_t)h->postCntOther;
+    if (other != m_cntOtherPrev) {
+        m_an.AddPostCount(m_cntPollQpc, now, MQM_POSTCNT_OTHER, other - m_cntOtherPrev);
+        m_cntOtherPrev = other;
+    }
+    m_cntPollQpc = now;
+}
+
 void Monitor::ThreadLoop()
 {
     std::vector<MqmRecord> batch;
@@ -200,6 +234,7 @@ void Monitor::ThreadLoop()
         if (!m_paused) {
             if (!batch.empty() || lost) m_an.Add(batch.empty() ? NULL : batch.data(), batch.size(), lost);
             m_an.Tick(now);
+            PollPostCounts();
             WarmSymbols(batch);
         } else {
             // 호출 스택은 대상이 한 번만 보내므로 일시 정지 중에도 받아 둔다.
@@ -432,6 +467,7 @@ void Monitor::FillLog(LogData& d, std::vector<MqmRecord>& recs)
         }
         uint64_t lastQpc = d.recs.back().qpc;
         m_an.GetSampleRecords(from, to, d.recs);
+        m_an.GetPostCountRecords(from, to, d.recs);
         // 호출 스택의 뒷부분은 처음 한 번만 오므로 저장 구간 밖에 있을 수 있다. 알고 있는 것을 끝에 덧붙인다.
         m_an.GetStackRecords(lastQpc, d.recs);
     }
@@ -452,7 +488,8 @@ void Monitor::FillLog(LogData& d, std::vector<MqmRecord>& recs)
                 if (f[k]) addrs.insert(f[k]);
             continue;
         }
-        if (r.type != MQM_REC_PROBE && r.type != MQM_REC_GAP && r.message >= 0x0400) ids.insert(r.message);
+        if (r.type != MQM_REC_PROBE && r.type != MQM_REC_GAP && r.message >= 0x0400 && r.message != MQM_POSTCNT_OTHER)
+            ids.insert(r.message);
     }
     for (std::set<uint64_t>::iterator it = addrs.begin(); it != addrs.end(); ++it)
         d.symbols.push_back(std::make_pair(*it, m_sym.Resolve(*it)));
