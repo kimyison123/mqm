@@ -375,12 +375,35 @@ extern "C" LRESULT CALLBACK MqmGetMsgProc(int code, WPARAM wParam, LPARAM lParam
     return r;
 }
 
-// wParam: 현재 스레드가 보낸 메시지면 0이 아닌 값. 다른 스레드가 보낸 것만 기록한다.
+// 다른 스레드가 보낸 메시지만 기록한다.
+// 훅의 wParam은 "같은 스레드가 보냈는지"를 나타내지만, 문서(같은 스레드면 0이 아님)와 실제 Windows 동작
+// (다른 스레드면 0이 아님)이 반대다. 그래서 값의 의미를 가정하지 않고 InSendMessageEx로 확인한다.
+// 스레드 간 메시지를 처리 중이 아닐 때(ISMEX_NOSEND) 들어온 호출은 확실히 같은 스레드가 보낸 것이므로
+// 그때의 wParam으로 의미를 알아낸다.
+static int g_cwpSameNonzero = -1;  // -1: 아직 모름, 0: 같은 스레드면 0, 1: 같은 스레드면 0이 아님
+
+static bool IsInterThreadCall(WPARAM wParam)
+{
+    if (InSendMessageEx(NULL) == ISMEX_NOSEND) {
+        if (g_cwpSameNonzero < 0) g_cwpSameNonzero = wParam ? 1 : 0;
+        return false;
+    }
+    // 의미를 알기 전에는 가장 바깥 호출만 스레드 간 메시지로 본다 (그 안의 호출은 처리기가 보낸 것).
+    if (g_cwpSameNonzero < 0) return g_sentTop == 0;
+    return g_cwpSameNonzero ? (wParam == 0) : (wParam != 0);
+}
+
+static bool IsInterThreadRet(WPARAM wParam)
+{
+    if (g_cwpSameNonzero < 0) return true;
+    return g_cwpSameNonzero ? (wParam == 0) : (wParam != 0);
+}
+
 extern "C" LRESULT CALLBACK MqmCallWndProc(int code, WPARAM wParam, LPARAM lParam)
 {
     DWORD tid = GetCurrentThreadId();
     if (code != HC_ACTION || !IsMon() || g_inCallWnd == tid) return CallNextHookEx(NULL, code, wParam, lParam);
-    if (wParam == 0 && (g_hdr->options & MQM_OPT_SENT)) {
+    if ((g_hdr->options & MQM_OPT_SENT) && IsInterThreadCall(wParam)) {
         const CWPSTRUCT* c = (const CWPSTRUCT*)lParam;
         if (g_sentTop < MQM_SENT_STACK) {
             SentEnt& e = g_sent[g_sentTop];
@@ -404,7 +427,7 @@ extern "C" LRESULT CALLBACK MqmCallWndRetProc(int code, WPARAM wParam, LPARAM lP
 {
     DWORD tid = GetCurrentThreadId();
     if (code != HC_ACTION || !IsMon() || g_inCallRet == tid) return CallNextHookEx(NULL, code, wParam, lParam);
-    if (wParam == 0 && g_sentTop > 0) {
+    if (g_sentTop > 0 && IsInterThreadRet(wParam)) {
         const CWPRETSTRUCT* c = (const CWPRETSTRUCT*)lParam;
         // 위에서부터 같은 (hwnd, message)를 찾는다. 중간에 짝이 안 맞은 항목은 버린다.
         for (int i = g_sentTop - 1; i >= 0; i--) {
