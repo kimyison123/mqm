@@ -156,14 +156,18 @@ private:
     size_t   m_histCap, m_histHead, m_histCount;
 
     std::map<uint64_t, MsgStat> m_stats;
+    // 같은 메시지라도 보낸 스레드나 호출 경로(3단계)가 다르면 따로 센다. PostMessage를 감싼 공용 함수를
+    // 여러 곳에서 부르는 경우에도 어느 쪽이 많이 보내는지 구분하기 위해서다.
     struct PostKey {
         uint32_t message, tid;
-        uint64_t c0;
+        uint64_t c0, c1, c2;
         bool operator<(const PostKey& o) const
         {
             if (message != o.message) return message < o.message;
             if (tid != o.tid) return tid < o.tid;
-            return c0 < o.c0;
+            if (c0 != o.c0) return c0 < o.c0;
+            if (c1 != o.c1) return c1 < o.c1;
+            return c2 < o.c2;
         }
     };
     std::map<PostKey, PostStat> m_posts;

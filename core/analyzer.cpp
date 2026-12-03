@@ -256,6 +256,8 @@ void Analyzer::AddOne(const MqmRecord& r)
         k.message = r.message;
         k.tid = r.tid;
         k.c0 = r.dur;
+        k.c1 = r.c1;
+        k.c2 = r.c2;
         PostStat& ps = m_posts[k];
         if (ps.count == 0) {
             ps.message = r.message;
