@@ -166,7 +166,7 @@ void CDemoDlg::Toggle(Scenario sc)
         if (costUs > 0) {
             // 부하 = 보내는 속도 x 건당 처리 시간. 100%면 UI 스레드가 쉴 틈이 없고, 넘으면 큐가 쌓인다.
             CString load;
-            load.Format(L"부하 %.0f%% (속도 x 건당 처리 시간) - 100%%에 가까우면 밀리기 시작하고, 넘으면 계속 쌓입니다.",
+            load.Format(L"부하 %.0f%% (속도 x 건당 처리 시간) - 100%%를 넘으면 큐가 계속 쌓입니다.",
                         (double)g_demo.floodRate * (double)costUs / 10000.0);
             Log(load, true);
         }
