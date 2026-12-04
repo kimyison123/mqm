@@ -15,6 +15,7 @@
 #define WM_DEMO_SENT  (WM_APP + 6)  // 다른 스레드가 SendMessage로 보냄
 #define WM_DEMO_SELF  (WM_APP + 7)  // 대상 스레드가 처리 중에 자기 자신에게 다시 post
 #define WM_DEMO_KICK  (WM_APP + 20) // 내부용: 조작판이 SendMessage로 보내 ⑥을 시작시킨다. wParam = 건수
+#define WM_DEMO_PEER  (WM_APP + 21) // 내부용: 대상 스레드가 다른 스레드의 창으로 SendMessage한다. wParam = 처리 시간(ms)
 
 #define DEMO_FLOOD_KINDS   4
 #define DEMO_FLOOD_THREADS 8
@@ -24,6 +25,12 @@
 
 enum Scenario { SC_FLOOD = 0, SC_SLOW, SC_SENT, SC_IDLE, SC_SELF, SC_COUNT };
 enum StopReason { STOP_USER = 0, STOP_AUTO };
+// ③ 느린 핸들러가 멈추는 방식. 메시지의 wParam으로 전한다.
+//  - Sleep, CPU 계산: 대상 스레드 혼자 시간을 쓴다.
+//  - 임계 영역, 뮤텍스: 다른 스레드가 쥐고 있어서 풀릴 때까지 기다린다.
+//  - 이벤트: 다른 스레드가 신호를 줄 때까지 기다린다.
+//  - SendMessage: 다른 스레드의 창이 처리를 끝낼 때까지 기다린다.
+enum SlowHow { SLOW_SLEEP = 0, SLOW_CPU, SLOW_CS, SLOW_MUTEX, SLOW_EVENT, SLOW_SEND, SLOW_HOW_COUNT };
 
 struct DemoState {
     HWND  hwndTarget;                    // 대상 창
@@ -42,6 +49,10 @@ struct DemoState {
     volatile LONG floodKinds;            // 메시지 종류 수 (1 ~ DEMO_FLOOD_KINDS)
     volatile LONG floodCostUs;           // 건당 처리 시간 (마이크로초)
     volatile LONG slowMs, slowPeriodMs;
+    volatile LONG slowHow;               // SlowHow
+    CRITICAL_SECTION slowCs;             // 아래 셋은 프로그램이 시작할 때 만든다
+    HANDLE slowMutex, slowEvent;
+    HWND   hwndPeer;                     // 다른 스레드의 창 (SLOW_SEND가 여기로 보낸다)
     volatile LONG sentMs, sentPeriodMs;
     volatile LONG idleMs;
 
@@ -70,6 +81,7 @@ void   DemoStop(Scenario sc, StopReason why);
 void   DemoStopAll();                         // 남은 메시지는 바로 비운다
 void   DemoResetCounters();
 const wchar_t* DemoScenarioName(Scenario sc);
+const wchar_t* DemoSlowHowName(int how);
 
 class CDemoApp : public CWinApp
 {
@@ -80,7 +92,7 @@ public:
 
 private:
     CWinThread* m_target;
-    HANDLE m_threads[2 + DEMO_FLOOD_THREADS];
+    HANDLE m_threads[4 + DEMO_FLOOD_THREADS];
 };
 
 extern CDemoApp theApp;

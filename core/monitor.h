@@ -79,6 +79,9 @@ public:
 
     // 메모리에 있는 전체 이력을 저장한다.
     bool SaveAll(const std::wstring& path, std::wstring& err);
+    // 관찰을 마칠 때 부른다. 아직 끝나지 않은 일(영영 멈춘 처리 등)은 대상이 레코드를 보내지 못하므로
+    // 지금까지 걸린 시간으로 '끝나지 않음' 레코드를 대신 적는다. Stop과 대상 종료 때는 알아서 한다.
+    void MarkUnfinished();
     // 기록 파일을 불러온다 (연결 중이면 먼저 끊는다).
     bool LoadFile(const std::wstring& path, std::wstring& err);
     // 자동 기록으로 새로 만든 파일 목록을 가져간다.
@@ -91,6 +94,7 @@ private:
     void SampleLoop();
     void PollPostCounts();
     void FillLog(LogData& d, std::vector<MqmRecord>& recs);
+    bool UnfinishedRecord(uint64_t now, MqmRecord& out);
     void WarmSymbols(const std::vector<MqmRecord>& batch);
     std::wstring CaptureDir();
 
@@ -103,6 +107,7 @@ private:
     HANDLE m_hThread, m_hStop;
     HANDLE m_hSampler, m_hTargetThread;
     volatile bool m_running, m_offline, m_paused, m_targetExited;
+    volatile LONG m_unfinishedDone;
     DWORD  m_pid, m_tid;
     int    m_bits;
     std::wstring m_exe;

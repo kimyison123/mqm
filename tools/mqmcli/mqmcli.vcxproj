@@ -97,6 +97,7 @@
     <ClCompile Include="..\..\core\symbols.cpp" />
     <ClCompile Include="..\..\core\targets.cpp" />
     <ClCompile Include="..\..\core\util.cpp" />
+    <ClCompile Include="..\..\core\waitinfo.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\core\analyzer.h" />
@@ -110,6 +111,7 @@
     <ClInclude Include="..\..\core\symbols.h" />
     <ClInclude Include="..\..\core\targets.h" />
     <ClInclude Include="..\..\core\util.h" />
+    <ClInclude Include="..\..\core\waitinfo.h" />
     <ClInclude Include="..\..\shared\mqm_shared.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

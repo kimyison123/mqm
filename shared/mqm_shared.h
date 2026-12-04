@@ -27,9 +27,21 @@ enum MqmRecType {
     MQM_REC_GAP   = 5,  // 메시지와 무관하게 펌프 밖에서 보낸 시간 (OnIdle 등)
     MQM_REC_STACK = 6,  // POST 호출 스택의 뒷부분 (호출 위치마다 한 번만 보낸다)
     MQM_REC_SAMPLE = 7, // 오래 걸리는 처리 도중에 모니터가 밖에서 채집한 호출 스택 (대상은 만들지 않는다)
-    MQM_REC_POSTCNT = 8 // 어떤 구간에 성공한 post 수 (메시지 ID별). 모니터가 카운터 표를 읽어 만든다.
+    MQM_REC_POSTCNT = 8, // 어떤 구간에 성공한 post 수 (메시지 ID별). 모니터가 카운터 표를 읽어 만든다.
                         //   qpc = 구간 시작, dur = 구간 길이, message = ID, wParam = 건수
+    // 아래 넷도 모니터가 만든다 (기록 파일에만 나온다). 앞의 셋은 바로 앞에 나온 SAMPLE에 붙는다.
+    MQM_REC_SAMPLEINFO = 9,  // wParam = 앞 표본(또는 그 일의 시작)부터 지난 시간(µs), lParam = 그동안 UI 스레드가 쓴 CPU 시간(µs),
+                             //   flags = MQM_SI_*
+    MQM_REC_WAITNODE = 10,   // 대기 사슬의 한 마디: depth = 순서, hwnd = 프로세스 ID, tid = 스레드 ID,
+                             //   message = 종류 | 상태 << 8, 이름은 dur, wParam, lParam, c1, c2에 UTF-16 20자
+    MQM_REC_OWNERSTACK = 11, // UI 스레드가 기다리던 스레드의 호출 스택 (SAMPLE과 같은 모양, dur = 그 스레드 ID)
+    MQM_REC_CPU = 12         // UI 스레드가 쓴 CPU 시간: qpc = 열 칸(1초)의 시작, flags = 잰 칸의 비트,
+                             //   dur, wParam, lParam, c1, c2에 칸(100ms)마다 쓴 µs를 uint32 10개로
 };
+
+#define MQM_SI_DEADLOCK 0x0001u  // 대기 사슬이 돌아서 제자리로 온다 (교착 상태)
+#define MQM_WAITNODE_NAME 20
+#define MQM_CPU_PER_REC 10
 
 // 레코드 플래그
 #define MQM_F_THREADMSG   0x0001u  // hwnd가 NULL인 스레드 메시지
@@ -38,6 +50,7 @@ enum MqmRecType {
 #define MQM_F_POSTFAILED  0x0008u  // PostMessage 실패
 #define MQM_F_QUOTA       0x0010u  // 실패 원인이 큐 한도 초과 (ERROR_NOT_ENOUGH_QUOTA)
 #define MQM_F_THREADPOST  0x0020u  // PostThreadMessage 호출
+#define MQM_F_UNFINISHED  0x0080u  // 관찰을 마칠 때까지 끝나지 않은 일 (모니터가 대신 적는다. dur = 그때까지 걸린 시간)
 #define MQM_F_INPUMP      0x0040u  // GAP: 펌프 호출 안에서 막혀 있던 시간 (다른 스레드가 보낸 메시지 처리 등)
 
 // GAP 레코드의 message 칸 (집계를 나누는 용도)
@@ -113,6 +126,10 @@ static inline void MqmStackPut(MqmRecord* r, const uint64_t* f)
     r->waitMs = (uint32_t)f[5];
     r->tid = (uint32_t)(f[5] >> 32);
 }
+
+// MQM_REC_WAITNODE의 이름, MQM_REC_CPU의 값이 들어가는 40바이트 (dur부터 c2까지 이어져 있다)
+static inline void* MqmPayload(MqmRecord* r) { return &r->dur; }
+static inline const void* MqmPayloadC(const MqmRecord* r) { return &r->dur; }
 
 static inline void MqmStackGet(const MqmRecord* r, uint64_t* f)
 {

@@ -138,6 +138,28 @@ bool HotSpotTable::Update(Analyzer& an, SymbolResolver& sym)
         h.lastQpc = s.qpc;
         h.seqs.push_back(s.seq);
         if (h.seqs.size() > kHotKeep) h.seqs.erase(h.seqs.begin());
+        h.stall.samples++;
+        if (s.spanUs) {
+            h.stall.spanUs += s.spanUs;
+            h.stall.cpuUs += s.cpuUs;
+        }
+        if (s.flags & MQM_SI_DEADLOCK) h.stall.deadlock = true;
+        if (!s.spanUs || (uint64_t)s.cpuUs * 2 < s.spanUs) {
+            // 기다리고 있던 표본: 무엇을 기다렸는지 센다.
+            std::wstring w = ChainText(s.chain);
+            uint32_t owner = w.empty() ? 0 : s.ownerTid;
+            if (w.empty()) w = WaitKindText(sym, s.frames);
+            if (!w.empty()) {
+                std::pair<uint64_t, uint32_t>& t = h.waits[w];
+                t.first++;
+                if (owner) t.second = owner;
+                if (t.first > h.stall.waitHits) {
+                    h.stall.waitHits = (size_t)t.first;
+                    h.stall.wait = w;
+                    h.stall.ownerTid = t.second;
+                }
+            }
+        }
         m_total++;
         changed = true;
     }

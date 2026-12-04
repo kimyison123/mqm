@@ -16,6 +16,7 @@
 #include "../../core/format.h"
 #include "../../core/hotspots.h"
 #include "../../core/diagnose.h"
+#include "../../core/waitinfo.h"
 #include "../../core/graphview.h"
 
 using namespace mqm;
@@ -93,6 +94,8 @@ static void PrintHotSpots(Monitor& mon)
                                             : Fmt(L"%ls:%u", BaseOf(h.file).c_str(), (unsigned)h.line);
         Out(Fmt(L"%6ls개 %5.1f%%  %ls  %ls\n", FmtCount(h.count).c_str(), h.count * 100.0 / (double)table.Total(),
                 h.func.c_str(), where.c_str()));
+        std::wstring stall = StallText(h.stall);
+        if (!stall.empty()) Out(L"    멈춘 방식: " + stall + L"\n");
         if (i < 3 && !h.seqs.empty()) {
             StackSample s;
             if (an.GetSample(h.seqs.back(), s)) {
@@ -100,6 +103,14 @@ static void PrintHotSpots(Monitor& mon)
                         s.qpc > s.startQpc ? an.TicksToMs(s.qpc - s.startQpc) : 0.0));
                 PrintStack(mon.Symbols(), s.frames, L"      ");
             }
+        }
+        // UI 스레드가 기다리던 것을 다른 스레드가 쥐고 있었다면, 그 스레드가 같은 순간에 하고 있던 일
+        for (size_t k = h.seqs.size(); k-- > 0 && k + 20 >= h.seqs.size();) {
+            StackSample s;
+            if (!an.GetSample(h.seqs[k], s) || s.ownerFrames.empty()) continue;
+            Out(Fmt(L"    그때 UI 스레드를 막고 있던 스레드 %u (%ls):\n", s.ownerTid, an.WallTime(s.qpc).c_str()));
+            PrintStack(mon.Symbols(), s.ownerFrames, L"      ");
+            break;
         }
     }
 }
@@ -124,6 +135,13 @@ static void PrintIncidents(Monitor& mon)
         Out(Fmt(L"    스레드 시간: 짧은 처리 %.0f%%, 느린 처리 %.0f%%, 펌프 안 %.0f%%, 펌프 밖 %.0f%%   호출 스택 표본 %u개\n",
                 in.shortPct, in.slowPct, in.sentPct, in.gapPct,
                 (unsigned)an.CountSamplesIn(an.BucketQpc(in.b0), an.BucketQpc(in.b1))));
+        // 멈춘 방식: 구간 전체의 CPU 사용 비율과, 표본에서 본 기다리던 대상
+        std::vector<StackSample> samples;
+        an.GetSamplesIn(an.BucketQpc(in.b0), an.BucketQpc(in.b1), samples);
+        StallSummary sum;
+        SummarizeStall(mon.Symbols(), samples, sum);
+        std::wstring how = StallText(in.cpuOfBusyPct, sum);
+        if (!how.empty()) Out(L"    멈춘 방식: " + how + L"\n");
     }
 }
 
@@ -431,6 +449,9 @@ static int CmdAttach(int argc, wchar_t** argv)
         if (st.targetExited) break;
     }
 
+    // 관찰을 마친다. 아직 끝나지 않은 처리(멈춰 있는 중)를 기록에 남기고 더 받지 않는다.
+    mon.MarkUnfinished();
+    mon.SetPaused(true);
     std::vector<std::wstring> caps;
     mon.TakeCaptures(caps);
     if (!savePath.empty()) {

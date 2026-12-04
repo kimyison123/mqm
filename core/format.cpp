@@ -36,6 +36,7 @@ std::wstring RecNote(const MqmRecord& r)
     else if (r.flags & MQM_F_POSTFAILED) s += L"post 실패 ";
     if (r.flags & MQM_F_THREADPOST) s += L"PostThreadMessage ";
     else if (r.flags & MQM_F_THREADMSG) s += L"스레드 메시지 ";
+    if (r.flags & MQM_F_UNFINISHED) s += L"끝나지 않음 (관찰을 마칠 때까지 돌아오지 않음) ";
     if (r.flags & MQM_F_INHANDLER) s += L"다른 메시지 처리 중 끼어듦 ";
     if (r.flags & MQM_F_NOPUMPMARK) s += L"처리 시간에 유휴 포함 가능 ";
     if (r.depth > 0 && r.type != MQM_REC_POST) s += Fmt(L"중첩 %u ", (unsigned)r.depth);

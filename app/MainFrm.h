@@ -106,6 +106,7 @@ private:
         mqm::Incident in;
         std::wstring  text;       // 내용 (어떤 메시지가 얼마나)
         std::wstring  where;      // 그동안 채집한 호출 스택이 가장 많이 가리킨 곳
+        std::wstring  how;        // 멈춘 방식: CPU를 썼나 기다렸나, 기다렸다면 무엇을
         bool          whereDone;
     };
 

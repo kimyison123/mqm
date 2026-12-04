@@ -23,6 +23,19 @@ const wchar_t* DemoScenarioName(Scenario sc)
     }
 }
 
+const wchar_t* DemoSlowHowName(int how)
+{
+    switch (how) {
+    case SLOW_SLEEP: return L"Sleep - 그냥 기다림";
+    case SLOW_CPU:   return L"CPU 계산";
+    case SLOW_CS:    return L"임계 영역 - 다른 스레드가 쥐고 있음";
+    case SLOW_MUTEX: return L"뮤텍스 - 다른 스레드가 쥐고 있음";
+    case SLOW_EVENT: return L"이벤트 - 다른 스레드의 신호를 기다림";
+    case SLOW_SEND:  return L"SendMessage - 다른 스레드의 창이 처리 중";
+    default:         return L"";
+    }
+}
+
 namespace {
 
 bool CountPost(BOOL ok)
@@ -107,29 +120,103 @@ void DemoResetCounters()
 
 namespace {
 
-// 느린 핸들러 메시지를 보내고 자동 정지를 처리한다.
+// 자동 정지를 처리한다.
 DWORD WINAPI ManagerThread(LPVOID)
 {
-    DWORD nextSlow = ::GetTickCount();
     while (!g_demo.quit) {
         ::Sleep(5);
         DWORD tick = ::GetTickCount();
-
         for (int i = 0; i < SC_COUNT; i++) {
             LONG stopAt = g_demo.stopAt[i];
             if (g_demo.on[i] && stopAt != 0 && (LONG)(tick - (DWORD)stopAt) >= 0) DemoStop((Scenario)i, STOP_AUTO);
         }
+    }
+    return 0;
+}
 
-        if (g_demo.on[SC_SLOW]) {
-            if ((LONG)(tick - nextSlow) >= 0) {
-                ::PostMessageW(g_demo.hwndTarget, WM_DEMO_SLOW, 0, (LPARAM)tick);
-                LONG period = g_demo.slowPeriodMs;
-                nextSlow = tick + (DWORD)(period > 0 ? period : 1);
-            }
-        } else {
-            nextSlow = tick;
+// ③에서 락을 쥔 채로 하는 일. 대상 스레드는 이 락이 풀릴 때까지 기다린다.
+// mqm이 보여 주는 '막고 있던 스레드'의 호출 스택에 이 함수들이 나온다.
+__declspec(noinline) void HoldCriticalSectionWhileComputing(DWORD tick, LONG ms)
+{
+    ::EnterCriticalSection(&g_demo.slowCs);
+    ::PostMessageW(g_demo.hwndTarget, WM_DEMO_SLOW, SLOW_CS, (LPARAM)tick);
+    while (!g_demo.quit && (LONG)(::GetTickCount() - tick) < ms) {
+        // 락을 쥐고 계산하는 중 (CPU를 쓴다)
+    }
+    ::LeaveCriticalSection(&g_demo.slowCs);
+}
+
+__declspec(noinline) void HoldMutexWhileSleeping(DWORD tick, LONG ms)
+{
+    ::WaitForSingleObject(g_demo.slowMutex, INFINITE);
+    ::PostMessageW(g_demo.hwndTarget, WM_DEMO_SLOW, SLOW_MUTEX, (LPARAM)tick);
+    ::Sleep((DWORD)ms);  // 락을 쥐고 다른 것을 기다리는 중
+    ::ReleaseMutex(g_demo.slowMutex);
+}
+
+__declspec(noinline) void SignalEventLater(DWORD tick, LONG ms)
+{
+    ::ResetEvent(g_demo.slowEvent);
+    ::PostMessageW(g_demo.hwndTarget, WM_DEMO_SLOW, SLOW_EVENT, (LPARAM)tick);
+    ::Sleep((DWORD)ms);
+    ::SetEvent(g_demo.slowEvent);
+}
+
+// 느린 핸들러 메시지를 주기마다 보낸다. 방식에 따라 락을 쥐거나 신호를 늦게 준다.
+DWORD WINAPI SlowThread(LPVOID)
+{
+    DWORD next = ::GetTickCount();
+    while (!g_demo.quit) {
+        ::Sleep(5);
+        DWORD tick = ::GetTickCount();
+        if (!g_demo.on[SC_SLOW]) {
+            next = tick;
+            continue;
+        }
+        if ((LONG)(tick - next) < 0) continue;
+        LONG period = g_demo.slowPeriodMs, ms = g_demo.slowMs, how = g_demo.slowHow;
+        next = tick + (DWORD)(period > 0 ? period : 1);
+        switch (how) {
+        case SLOW_CS:    HoldCriticalSectionWhileComputing(tick, ms); break;
+        case SLOW_MUTEX: HoldMutexWhileSleeping(tick, ms); break;
+        case SLOW_EVENT: SignalEventLater(tick, ms); break;
+        default:         ::PostMessageW(g_demo.hwndTarget, WM_DEMO_SLOW, (WPARAM)how, (LPARAM)tick); break;
         }
     }
+    return 0;
+}
+
+// 다른 스레드의 창. 대상 스레드가 여기로 SendMessage하면 이 창이 처리를 끝낼 때까지 대상 스레드가 기다린다.
+__declspec(noinline) void PeerSlowWork(LONG ms)
+{
+    ::Sleep((DWORD)ms);
+}
+
+LRESULT CALLBACK PeerProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    if (msg == WM_DEMO_PEER) {
+        PeerSlowWork((LONG)wParam);
+        return 0;
+    }
+    return ::DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+DWORD WINAPI PeerThread(LPVOID)
+{
+    WNDCLASSW wc;
+    ZeroMemory(&wc, sizeof(wc));
+    wc.lpfnWndProc = PeerProc;
+    wc.hInstance = ::GetModuleHandleW(NULL);
+    wc.lpszClassName = L"MqmDemoPeer";
+    ::RegisterClassW(&wc);
+    g_demo.hwndPeer = ::CreateWindowW(L"MqmDemoPeer", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, wc.hInstance, NULL);
+    MSG msg;
+    while (!g_demo.quit) {
+        ::MsgWaitForMultipleObjects(0, NULL, FALSE, 50, QS_ALLINPUT);
+        while (::PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) ::DispatchMessageW(&msg);
+    }
+    if (g_demo.hwndPeer) ::DestroyWindow(g_demo.hwndPeer);
+    g_demo.hwndPeer = NULL;
     return 0;
 }
 
@@ -196,6 +283,10 @@ BOOL CDemoApp::InitInstance()
 
     CWinApp::InitInstance();
 
+    ::InitializeCriticalSection(&g_demo.slowCs);
+    g_demo.slowMutex = ::CreateMutexW(NULL, FALSE, NULL);
+    g_demo.slowEvent = ::CreateEventW(NULL, TRUE, FALSE, NULL);
+
     // 조작판: 모달이 아닌 대화 상자를 메인 창으로 쓴다.
     CDemoDlg* dlg = new CDemoDlg;  // 창이 파괴될 때 스스로 삭제된다
     if (!dlg->Create(IDD_DEMO)) return FALSE;
@@ -241,10 +332,13 @@ BOOL CDemoApp::InitInstance()
 
     m_threads[0] = ::CreateThread(NULL, 0, ManagerThread, NULL, 0, NULL);
     m_threads[1] = ::CreateThread(NULL, 0, SentThread, NULL, 0, NULL);
+    m_threads[2] = ::CreateThread(NULL, 0, SlowThread, NULL, 0, NULL);
+    m_threads[3] = ::CreateThread(NULL, 0, PeerThread, NULL, 0, NULL);
     for (int i = 0; i < DEMO_FLOOD_THREADS; i++)
-        m_threads[2 + i] = ::CreateThread(NULL, 0, FloodThread, (LPVOID)(INT_PTR)i, 0, NULL);
+        m_threads[4 + i] = ::CreateThread(NULL, 0, FloodThread, (LPVOID)(INT_PTR)i, 0, NULL);
 
     // mqmdemo flood|burst|slow|sent|idle|self|mix : 시작하자마자 해당 시나리오를 실행한다.
+    // mqmdemo cpu|lock|mutex|event|sendwait : ③ 느린 핸들러를 그 방식으로 실행한다.
     int argc = 0;
     LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
     if (argv && argc >= 2) dlg->RunScenario(argv[1]);
@@ -258,7 +352,7 @@ int CDemoApp::ExitInstance()
     // 메시지보다 먼저 처리되므로 큐가 가득 차 있어도 닫을 수 있다.
     InterlockedExchange(&g_demo.quit, 1);
     InterlockedExchange(&g_demo.drain, 1);
-    for (int i = 0; i < 2 + DEMO_FLOOD_THREADS; i++) {
+    for (int i = 0; i < 4 + DEMO_FLOOD_THREADS; i++) {
         if (m_threads[i]) {
             ::WaitForSingleObject(m_threads[i], 1000);
             ::CloseHandle(m_threads[i]);

@@ -270,10 +270,11 @@ void CMainFrame::CreateLists()
     m_listInc.InsertColumn(0, L"시작", LVCFMT_LEFT, Dpi(100));
     m_listInc.InsertColumn(1, L"길이(초)", LVCFMT_RIGHT, Dpi(100));
     m_listInc.InsertColumn(2, L"원인", LVCFMT_LEFT, Dpi(130));
-    m_listInc.InsertColumn(3, L"최대 대기(ms)", LVCFMT_RIGHT, Dpi(100));
-    m_listInc.InsertColumn(4, L"큐 최대(건)", LVCFMT_RIGHT, Dpi(90));
-    m_listInc.InsertColumn(5, L"내용", LVCFMT_LEFT, Dpi(520));
-    m_listInc.InsertColumn(6, L"붙잡혀 있던 곳 (호출 스택 표본)", LVCFMT_LEFT, Dpi(420));
+    m_listInc.InsertColumn(3, L"멈춘 방식 (CPU 사용 / 기다린 대상)", LVCFMT_LEFT, Dpi(330));
+    m_listInc.InsertColumn(4, L"최대 대기(ms)", LVCFMT_RIGHT, Dpi(100));
+    m_listInc.InsertColumn(5, L"큐 최대(건)", LVCFMT_RIGHT, Dpi(90));
+    m_listInc.InsertColumn(6, L"내용", LVCFMT_LEFT, Dpi(480));
+    m_listInc.InsertColumn(7, L"붙잡혀 있던 곳 (호출 스택 표본)", LVCFMT_LEFT, Dpi(420));
 
     m_listStats.Create(style, r, this, IDC_LIST_STATS);
     m_listStats.SetExtendedStyle(ex);
@@ -331,9 +332,10 @@ void CMainFrame::CreateLists()
     m_listHot.InsertColumn(0, L"표본 수", LVCFMT_RIGHT, Dpi(80));
     m_listHot.InsertColumn(1, L"비율(%)", LVCFMT_RIGHT, Dpi(70));
     m_listHot.InsertColumn(2, L"붙잡혀 있던 곳 (함수)", LVCFMT_LEFT, Dpi(420));
-    m_listHot.InsertColumn(3, L"파일", LVCFMT_LEFT, Dpi(200));
-    m_listHot.InsertColumn(4, L"줄", LVCFMT_RIGHT, Dpi(60));
-    m_listHot.InsertColumn(5, L"마지막 시각", LVCFMT_LEFT, Dpi(110));
+    m_listHot.InsertColumn(3, L"멈춘 방식 (CPU 사용 / 기다린 대상)", LVCFMT_LEFT, Dpi(360));
+    m_listHot.InsertColumn(4, L"파일", LVCFMT_LEFT, Dpi(200));
+    m_listHot.InsertColumn(5, L"줄", LVCFMT_RIGHT, Dpi(60));
+    m_listHot.InsertColumn(6, L"마지막 시각", LVCFMT_LEFT, Dpi(110));
 }
 
 void CMainFrame::Layout()
@@ -884,8 +886,18 @@ void CMainFrame::UpdateInfo()
                 line2 = m_cfg.probeIntervalMs > 0 ? L"큐 깊이 측정 중" : L"큐 깊이 프로브 꺼짐";
             }
         }
-        if (st.curActive && st.curElapsedMs >= 100.0)
+        if (st.curActive && st.curElapsedMs >= 100.0) {
             line2 += Fmt(L"   |   처리 중: %ls %.0f ms째", MsgName(st.curMessage).c_str(), st.curElapsedMs);
+            // 방금 채집한 표본이 있으면 지금 CPU를 쓰는 중인지, 무엇을 기다리는 중인지도 알려 준다.
+            StackSample last;
+            if (an.GetLastSample(last)) {
+                const uint64_t now = QpcNow();
+                if (now >= last.qpc && an.TicksToMs(now - last.qpc) < 1000.0) {
+                    std::wstring how = StallText(m_mon.Symbols(), last);
+                    if (!how.empty()) line2 += L" - " + how;
+                }
+            }
+        }
         if (st.getMsgHook || m_cfg.opt.sent) line2 += L"   |   부담 큰 훅 사용 중";
     } else if (t.maxDepth >= 0) {
         line2 = Fmt(L"최대 큐 깊이 %ls건", FmtCount((uint64_t)t.maxDepth).c_str());
@@ -1301,6 +1313,7 @@ void CMainFrame::RefreshIncidents(bool force)
                 if (o.in.ongoing || o.in.b0 != r.in.b0 || o.in.b1 != r.in.b1 || o.in.cause != r.in.cause) continue;
                 r.text = o.text;
                 r.where = o.where;
+                r.how = o.how;
                 r.whereDone = o.whereDone;
                 break;
             }
@@ -1330,7 +1343,7 @@ std::wstring CMainFrame::IncText(size_t row, int col)
 {
     Analyzer& an = m_mon.Data();
     if (m_incs.empty()) {
-        if (row != 0 || col != 5) return std::wstring();
+        if (row != 0 || col != 6) return std::wstring();
         uint32_t thrWait = m_cfg.thrWaitMs;
         double thrDur = m_cfg.thrDurMs;
         an.GetThresholds(thrWait, thrDur);
@@ -1343,17 +1356,20 @@ std::wstring CMainFrame::IncText(size_t row, int col)
     case 0: return an.WallTime(an.BucketQpc(in.b0));
     case 1: return Fmt(L"%.1f", (double)(in.b1 - in.b0) * kBucketMs / 1000.0) + (in.ongoing ? L" (진행 중)" : L"");
     case 2: return std::wstring(L"\u2003\u2003") + CauseName(in.cause);  // 앞의 빈칸에 색 표시를 그린다
-    case 3: return FmtCount(in.maxWaitMs);
-    case 4: return in.maxDepth >= 0 ? FmtCount((uint64_t)in.maxDepth) : std::wstring();
-    case 5: return r.text;
-    case 6:
+    case 4: return FmtCount(in.maxWaitMs);
+    case 5: return in.maxDepth >= 0 ? FmtCount((uint64_t)in.maxDepth) : std::wstring();
+    case 6: return r.text;
+    case 3:
+    case 7:
         if (!r.whereDone) {
             // 보이는 행만, 처음 그릴 때 구한다. 폭주는 처리가 짧아 표본이 뜻이 없다.
             r.whereDone = true;
             r.where.clear();
+            StallSummary sum;
             if (in.cause != CAUSE_FLOOD) {
                 std::vector<StackSample> samples;
                 LastSamples(an, an.BucketQpc(in.b0), an.BucketQpc(in.b1), samples);
+                SummarizeStall(m_mon.Symbols(), samples, sum);
                 HotPick pick;
                 size_t hits = 0;
                 if (DominantPick(m_hot, m_mon.Symbols(), samples, pick, hits)) {
@@ -1362,8 +1378,9 @@ std::wstring CMainFrame::IncText(size_t row, int col)
                     r.where += Fmt(L"  - 표본 %u개 중 %u개", (unsigned)samples.size(), (unsigned)hits);
                 }
             }
+            r.how = StallText(in.cpuOfBusyPct, sum);
         }
-        return r.where;
+        return col == 3 ? r.how : r.where;
     }
     return std::wstring();
 }
@@ -1697,9 +1714,10 @@ std::wstring CMainFrame::HotText(const HotSpot& h, int col)
     case 0: return FmtCount(h.count);
     case 1: return m_hot.Total() ? Fmt(L"%.1f", h.count * 100.0 / (double)m_hot.Total()) : std::wstring();
     case 2: return h.func;
-    case 3: return h.file.empty() ? std::wstring(L"(소스 정보 없음)") : BaseName(h.file);
-    case 4: return h.line ? Fmt(L"%u", (unsigned)h.line) : std::wstring();
-    case 5: return m_mon.Data().WallTime(h.lastQpc);
+    case 3: return StallText(h.stall);
+    case 4: return h.file.empty() ? std::wstring(L"(소스 정보 없음)") : BaseName(h.file);
+    case 5: return h.line ? Fmt(L"%u", (unsigned)h.line) : std::wstring();
+    case 6: return m_mon.Data().WallTime(h.lastQpc);
     }
     return std::wstring();
 }
@@ -1727,7 +1745,17 @@ void CMainFrame::ShowSamples(const std::vector<StackSample>& samples, const std:
         v.stack = s.frames;
         v.caption = Fmt(L"%ls 채집  -  그 일을 시작한 지 %.0f ms째", an.WallTime(s.qpc).c_str(),
                         s.qpc > s.startQpc ? an.TicksToMs(s.qpc - s.startQpc) : 0.0);
+        std::wstring how = StallText(m_mon.Symbols(), s);
+        if (!how.empty()) v.caption += L"  -  " + how;
         views.push_back(v);
+        if (!s.ownerFrames.empty()) {
+            // UI 스레드가 기다리던 것을 쥐고 있던 스레드가 같은 순간에 하고 있던 일
+            StackView o;
+            o.stack = s.ownerFrames;
+            o.caption = Fmt(L"[막고 있던 스레드 %u]  같은 순간에 이 스레드가 하고 있던 일 (UI 스레드가 기다리던 것을 쥐고 있었음)",
+                            (unsigned)s.ownerTid);
+            views.push_back(o);
+        }
     }
     m_sourceWnd.ShowStacks(&m_mon.Symbols(), views, title, L"호출 스택 (맨 위가 그 순간 실행 중이던 곳)", pickFile,
                            pickLine);

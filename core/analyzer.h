@@ -43,6 +43,8 @@ struct Bucket {
     uint32_t posted;     // 큐에 들어온 수 (성공한 post). 대상 프로세스 안에서 보낸 것만 센다.
     uint32_t postFail;   // 실패한 post 수 (송신자 추적을 켰을 때만 안다)
     int32_t  depth;      // 이 구간의 큐 깊이 (-1 = 표본 없음)
+    uint32_t cpuUs;      // UI 스레드가 실제로 CPU를 쓴 시간
+    uint32_t cpuSpanUs;  // 그것을 잰 시간 (0 = 재지 못함)
 };
 
 // 1ms 넘게 걸린 일 하나 (스레드 시간표용)
@@ -106,13 +108,30 @@ struct QueueSnapshot {
     std::vector<QueueItem> items;  // 지금 값이 큰 순 (모르면 기준 시각 값이 큰 순)
 };
 
+// 대기 사슬의 한 마디 (Windows의 Wait Chain Traversal이 알려 준 것). 스레드와 그것이 기다리는 대상이 번갈아 나온다.
+struct WaitNode {
+    uint8_t  type;     // WCT_OBJECT_TYPE (1 임계 영역, 2 SendMessage, 3 뮤텍스, 4 ALPC, 5 COM, 6 스레드 대기, 7 프로세스 대기, 8 스레드 ...)
+    uint8_t  status;   // WCT_OBJECT_STATUS (2 실행 중, 3 대기 중, 6 누가 쥐고 있음, 7 쥔 스레드 없음 ...)
+    uint32_t pid, tid; // 스레드 마디일 때
+    std::wstring name; // 대상의 이름 (없으면 빈 문자열). 다른 프로세스의 스레드면 그 실행 파일 이름
+    WaitNode() : type(0), status(0), pid(0), tid(0) {}
+};
+
 // 오래 걸리는 처리 도중에 채집한 호출 스택 1건
 struct StackSample {
     uint64_t seq;       // 1부터 시작하는 일련번호 (세션 안에서 유일)
     uint64_t qpc;       // 채집한 시각
     uint64_t startQpc;  // 그때 하고 있던 일(메시지 처리 등)의 시작 시각
     std::vector<uint64_t> frames;  // frames[0]이 그 순간 실행 중이던 곳, 뒤로 갈수록 호출한 쪽
-    StackSample() : seq(0), qpc(0), startQpc(0) {}
+    // 멈춘 방식: 앞 표본(또는 그 일의 시작)부터 이 표본까지 지난 시간과 그동안 UI 스레드가 쓴 CPU 시간
+    uint32_t spanUs;    // 0 = 재지 못함
+    uint32_t cpuUs;
+    uint32_t flags;     // MQM_SI_*
+    // 기다리고 있었다면 그 대기 사슬. chain[0]이 UI 스레드. 알아내지 못했으면 비어 있다.
+    std::vector<WaitNode> chain;
+    uint32_t ownerTid;                  // UI 스레드를 막고 있던 스레드 (같은 프로세스일 때만, 0 = 없음)
+    std::vector<uint64_t> ownerFrames;  // 그 스레드의 호출 스택
+    StackSample() : seq(0), qpc(0), startQpc(0), spanUs(0), cpuUs(0), flags(0), ownerTid(0) {}
 };
 
 struct LogFilter {
@@ -162,6 +181,10 @@ public:
     void GetStackRecords(uint64_t qpc, std::vector<MqmRecord>& out);
     // 채집한 호출 스택. 시간순으로 들어온다.
     void AddSample(uint64_t qpc, uint64_t startQpc, const std::vector<uint64_t>& frames);
+    void AddSample(const StackSample& s);  // seq는 여기서 매긴다
+    // UI 스레드가 [qpc0, qpc1] 사이에 쓴 CPU 시간. 시간순으로, 짧은 간격(수십 ms)으로 들어온다.
+    void AddCpu(uint64_t qpc0, uint64_t qpc1, uint32_t cpuUs);
+    void GetCpuRecords(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MqmRecord>& out);
     uint64_t SampleSeq();       // 지금까지 들어온 표본 수 (= 마지막 표본의 일련번호)
     uint64_t SampleClearSeq();  // 집계를 지운 시점의 일련번호. 그 뒤 표본만 집계에 쓴다.
     // 일련번호가 afterSeq보다 큰 표본 (메모리에 남아 있는 것만)
@@ -170,6 +193,9 @@ public:
     void GetSamplesIn(uint64_t qpcFrom, uint64_t qpcTo, std::vector<StackSample>& out);
     size_t CountSamplesIn(uint64_t qpcFrom, uint64_t qpcTo);
     bool GetSample(uint64_t seq, StackSample& out);
+    bool GetLastSample(StackSample& out);
+    // '끝나지 않음' 레코드가 있으면 그것이 끝난 칸 번호
+    bool UnfinishedBucket(uint64_t& bucket);
     // 표본을 레코드로 되돌린다 (기록 파일에 함께 저장하는 용도).
     void GetSampleRecords(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MqmRecord>& out);
     // 마지막 n칸. firstIndex는 out[0]의 칸 번호 (시각 = firstIndex * 100ms)
@@ -234,6 +260,7 @@ private:
     std::map<uint64_t, std::vector<uint64_t> > m_stacks;  // MqmStackKey -> c2 위의 호출 주소
     std::deque<StackSample> m_samples;  // 시간순
     uint64_t m_sampleSeq, m_sampleClearSeq;
+    uint64_t m_unfinishedEnd;
     StackSample m_pendSample;           // 파일에서 읽는 중인 표본 (조각을 모으는 중)
     uint32_t m_pendTotal;
     std::deque<uint64_t> m_dqTimes;  // 최근에 큐에서 꺼낸 posted 메시지의 시각 (큐 깊이 계산용)

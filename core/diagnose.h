@@ -26,6 +26,9 @@ struct Incident {
     uint32_t maxDurUs;
     uint64_t posted, dqPosted, postFail;
     double   shortPct, slowPct, sentPct, gapPct;  // 구간 전체에서 스레드 시간을 차지한 비율
+    // UI 스레드가 실제로 CPU를 쓴 비율 (-1 = 재지 못함). 일하느라 바빴는지 무언가를 기다렸는지를 가른다.
+    double   cpuPct;        // 구간 전체 시간에 대해
+    double   cpuOfBusyPct;  // 위의 "차지한 시간"에 대해 (70 이상 = CPU 사용, 30 이하 = 대기)
 };
 
 // 아직 레코드로 오지 않은 "지금" 상태 (처리가 끝나야 레코드가 오므로, 멈춰 있는 동안에는 이것으로 안다)

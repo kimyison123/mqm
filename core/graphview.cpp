@@ -1,4 +1,5 @@
 #include "graphview.h"
+#include "waitinfo.h"
 #include "format.h"
 #include "msgnames.h"
 #include <math.h>
@@ -308,6 +309,7 @@ GraphView::Agg GraphView::AggregateAt(int px) const
     a.maxWaitMs = a.maxDurUs = a.postFail = 0;
     a.shortPct = a.slowPct = a.sentPct = a.gapPct = 0;
     a.rateIn = a.rateOut = -1.0;
+    a.cpuPct = -1.0;
     a.depth = a.est = -1;
     size_t total = TotalBuckets();
     int width = m_right - m_left;
@@ -317,7 +319,7 @@ GraphView::Agg GraphView::AggregateAt(int px) const
     int64_t p0 = (int64_t)px * (int64_t)total / width - offset;
     int64_t p1 = (int64_t)(px + 1) * (int64_t)total / width - offset;
     if (p1 <= p0) p1 = p0 + 1;
-    uint64_t busy = 0, slow = 0, sent = 0, gap = 0;
+    uint64_t busy = 0, slow = 0, sent = 0, gap = 0, cpu = 0, cpuSpan = 0;
     int n = 0;
     for (int64_t i = p0; i < p1; i++) {
         if (i < 0 || i >= size) continue;
@@ -330,7 +332,13 @@ GraphView::Agg GraphView::AggregateAt(int px) const
         slow += b.slowUs;
         sent += b.sentUs;
         gap += b.gapUs;
+        cpu += b.cpuUs;
+        cpuSpan += b.cpuSpanUs;
         n++;
+    }
+    if (cpuSpan > 0) {
+        a.cpuPct = (double)cpu * 100.0 / (double)cpuSpan;
+        if (a.cpuPct > 100.0) a.cpuPct = 100.0;
     }
     if (n > 0) {
         a.any = true;
@@ -682,7 +690,15 @@ void GraphView::DrawRowOcc(HDC dc, const RECT& p)
     tx = Legend(dc, tx, p.top - m_lineH, m_lineH, kBlue, L"짧은 메시지 처리", m_charW * 3);
     tx = Legend(dc, tx, p.top - m_lineH, m_lineH, kMagenta, L"느린 처리", m_charW * 3);
     tx = Legend(dc, tx, p.top - m_lineH, m_lineH, kOrange, L"펌프 안 (Sent)", m_charW * 3);
-    Legend(dc, tx, p.top - m_lineH, m_lineH, kAqua, L"펌프 밖", m_charW * 3);
+    tx = Legend(dc, tx, p.top - m_lineH, m_lineH, kAqua, L"펌프 밖", m_charW * 3);
+    bool anyCpu = false;
+    for (int x = 0; x < width && !anyCpu; x++) anyCpu = m_px[(size_t)x].any && m_px[(size_t)x].cpuPct >= 0;
+    if (anyCpu) {
+        // 선 모양의 범례: 점유는 높은데 이 선이 낮으면 CPU를 쓰지 않고 기다린 것이다.
+        const int ly = p.top - m_lineH + m_lineH / 2;
+        FillR(dc, tx, ly - S(1), tx + m_charW * 3, ly + S(1), kInk);
+        TextAt(dc, tx + m_charW * 4, p.top - m_lineH, L"CPU 사용", kInk2);
+    }
 
     DrawBands(dc, p);
     FillR(dc, p.left, p.bottom - h / 2, p.right, p.bottom - h / 2 + 1, kGrid);
@@ -703,6 +719,18 @@ void GraphView::DrawRowOcc(HDC dc, const RECT& p)
             if (hh > 0) FillR(dc, p.left + x, base - hh, p.left + x + 1, base, col[k]);
             base -= hh;
             used += v;
+        }
+    }
+    // UI 스레드가 실제로 CPU를 쓴 비율. 재지 못한 곳에서는 선을 끊는다.
+    std::vector<POINT> line;
+    for (int x = 0; x <= width; x++) {
+        const bool ok = x < width && m_px[(size_t)x].any && m_px[(size_t)x].cpuPct >= 0;
+        if (ok) {
+            POINT pt = {p.left + x, p.bottom - 1 - (int)(m_px[(size_t)x].cpuPct * (h - 2) / 100.0 + 0.5)};
+            line.push_back(pt);
+        } else {
+            Polyline2(dc, line, kInk, S(2), PS_SOLID);
+            line.clear();
         }
     }
     FrameR(dc, p, kFrame);
@@ -1159,6 +1187,8 @@ void GraphView::HoverRows(Tip& tip)
         tip.lines.push_back(Fmt(L"%ls  %ls부터 %.1f초%ls", CauseName(in.cause), m_an->WallTime(BucketQpc(in.b0)).c_str(),
                                 (double)(in.b1 - in.b0) * kBucketMs / 1000.0, in.ongoing ? L" (진행 중)" : L""));
         tip.lines.push_back(IncidentText(hit));
+        if (in.cpuOfBusyPct >= 0)
+            tip.lines.push_back(Fmt(L"멈춘 방식  %ls (차지한 시간 중 CPU 사용 %.0f%%)", StallKindName(in.cpuOfBusyPct), in.cpuOfBusyPct));
         tip.lines.push_back(Fmt(L"최대 대기 %ls · 누르면 문제 구간 목록으로", WaitText((double)in.maxWaitMs).c_str()));
         return;
     }
@@ -1175,6 +1205,7 @@ void GraphView::HoverRows(Tip& tip)
     tip.lines.push_back(Fmt(L"큐 대기  최대 %ls ms (앞 1초 동안)", FmtCount(a.maxWaitMs).c_str()));
     tip.lines.push_back(Fmt(L"점유  짧은 처리 %.0f%% · 느린 처리 %.0f%% · 펌프 안 %.0f%% · 펌프 밖 %.0f%%", a.shortPct, a.slowPct,
                             a.sentPct, a.gapPct));
+    if (a.cpuPct >= 0) tip.lines.push_back(Fmt(L"CPU 사용  %.0f%% (UI 스레드)", a.cpuPct));
     if (a.maxDurUs > 0) tip.lines.push_back(Fmt(L"가장 긴 처리  %ls ms", FmtMs(a.maxDurUs / 1000.0).c_str()));
     if (m_mode == GV_CAUSE && hit >= 0) tip.lines.push_back(Fmt(L"원인  %ls", CauseName(m_inc[(size_t)hit].cause)));
 }
