@@ -156,7 +156,7 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
     BuildMenu();
 
     CRect r(0, 0, 10, 10);
-    if (!m_info.Create(L"", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, r, this, IDC_INFO)) return -1;
+    if (!m_info.Create(L"", WS_CHILD | WS_VISIBLE | SS_LEFTNOWORDWRAP | SS_NOPREFIX, r, this, IDC_INFO)) return -1;
     m_info.SetFont(&m_font);
     if (!m_graph.CreateGraph(this, IDC_GRAPH)) return -1;
     m_graph.SetMonitor(&m_mon);
