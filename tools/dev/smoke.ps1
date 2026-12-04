@@ -77,6 +77,24 @@ foreach ($bits in 64, 32) {
     }
 }
 
+# 밀린 구간의 원인 판정. testtarget phases는 폭주, 느린 처리, Sent 끼어들기, 펌프 밖 작업을 차례로 일으킨다.
+foreach ($bits in 64, 32) {
+    $exe = "$Bin\testtarget$bits.exe"
+    if (-not (Test-Path $exe)) { continue }
+    Write-Host "===== ${bits}비트 / 밀린 구간의 원인 판정 ====="
+    $target = Start-Process -FilePath $exe -ArgumentList "phases", "45" -PassThru
+    Start-Sleep -Seconds 2
+    $out = & "$Bin\mqmcli$bits.exe" attach $target.Id --sec 36 --nocapture 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    if (-not $target.HasExited) { Stop-Process -Id $target.Id -Force }
+    $m = [regex]::Match($out, '(?s)== 밀린 구간.*?(?=\r?\n\r?\n|\z)')
+    Write-Host $(if ($m.Success) { $m.Value } else { $out })
+    if ($code -ne 0) { Write-Host "실패: mqmcli 종료 코드 $code"; $failed = $true; continue }
+    foreach ($cause in "폭주", "느린 처리", "Sent 끼어들기", "펌프 밖 작업") {
+        if (-not $out.Contains("[$cause]")) { Write-Host "실패: [$cause] 구간을 찾지 못함"; $failed = $true }
+    }
+}
+
 # 큐 내용 추정값을 실제 값과 견준다. testtarget jam은 처리보다 빨리 post해 큐가 한도까지 밀리고,
 # 실제로 밀린 수(보낸 수 - 처리한 수)를 0.2초마다 파일에 적는다. 송신자 추적 없이 맞아야 한다.
 function ToSec($text) { $p = $text.Split(':'); return [int]$p[0] * 3600 + [int]$p[1] * 60 + [double]$p[2] }

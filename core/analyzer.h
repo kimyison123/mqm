@@ -32,15 +32,43 @@ struct PostStat {
 
 // 시계열 한 칸 (100ms)
 struct Bucket {
-    uint32_t maxWaitMs;  // 이 구간에 처리가 끝난 메시지의 최대 대기 시간
+    uint32_t maxWaitMs;  // 이 구간에 꺼낸 메시지(프로브 포함)의 최대 대기 시간
     uint32_t maxDurUs;   // 최대 처리 시간
     uint32_t busyUs;     // 메시지 처리에 쓴 시간
-    uint32_t sentUs;     // Sent 메시지 처리에 쓴 시간
+    uint32_t slowUs;     // busyUs 가운데 처리 시간 임계를 넘은 메시지가 쓴 시간
+    uint32_t sentUs;     // 펌프 호출 안에서 쓴 시간 (다른 스레드가 보낸 Sent 메시지 처리 등)
     uint32_t gapUs;      // 펌프 밖에서 쓴 시간
     uint32_t dequeued;   // 꺼낸 메시지 수
-    uint32_t posted;     // 추적된 post 수
+    uint32_t dqPosted;   // 그중 PostMessage로 큐에 들어왔던 것 (입력, 타이머, 그리기 제외)
+    uint32_t posted;     // 큐에 들어온 수 (성공한 post). 대상 프로세스 안에서 보낸 것만 센다.
+    uint32_t postFail;   // 실패한 post 수 (송신자 추적을 켰을 때만 안다)
     int32_t  depth;      // 이 구간의 큐 깊이 (-1 = 표본 없음)
 };
+
+// 1ms 넘게 걸린 일 하나 (스레드 시간표용)
+struct WorkSpan {
+    uint64_t qpc;      // 시작 시각
+    uint64_t dur;      // QPC 틱
+    uint32_t message;  // GAP은 MQM_GAP_OUTSIDE / MQM_GAP_INPUMP
+    uint16_t type;     // MQM_REC_MSG / MQM_REC_SENT / MQM_REC_GAP
+    uint16_t depth;    // 0 = 펌프가 직접 돌린 것, 1 이상 = 다른 처리 도중에 중첩된 것
+    uint32_t flags;
+    uint32_t waitMs;
+};
+
+// 1초 창 하나에서 메시지 하나가 차지한 몫. key = (종류 << 32) | 메시지 ID
+struct WinEntry {
+    uint64_t key;
+    uint32_t count;     // 처리가 끝난 건수
+    uint32_t over;      // 그중 처리 시간 임계를 넘은 건수
+    uint32_t maxUs;     // 최대 처리 시간
+    uint64_t us;        // 이 창에서 쓴 시간 (창을 넘는 처리는 걸친 만큼만)
+    uint32_t queued;    // 창이 끝나는 순간 큐에 있던 수
+    uint32_t posted;    // 이 창에서 큐에 들어온 수
+    uint32_t peakPosted;  // 여러 창을 합쳤을 때: 한 창에서 들어온 수의 최댓값
+};
+inline uint64_t WinKey(uint16_t type, uint32_t message) { return ((uint64_t)type << 32) | message; }
+const uint32_t kWinBuckets = 10;  // 창 하나 = 시계열 10칸 = 1초
 
 struct Totals {
     uint64_t records;
@@ -146,6 +174,17 @@ public:
     void GetSampleRecords(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MqmRecord>& out);
     // 마지막 n칸. firstIndex는 out[0]의 칸 번호 (시각 = firstIndex * 100ms)
     void GetSeries(size_t n, std::vector<Bucket>& out, uint64_t& firstIndex);
+    // 가장 최근에 꺼낸 (큐를 거친) 메시지를 보낸 시각. 그 뒤에 들어온 것은 아직 큐에 있다.
+    // counting = 큐에 들어온 수를 세고 있다 (그 시각 뒤의 큐 깊이를 추정할 수 있다).
+    bool GetFrontier(uint64_t& qpc, bool& counting);
+    // 마지막 n개의 1초 창. out[i]는 창 firstWin + i 에 있던 메시지별 몫 (창 번호 = 칸 번호 / kWinBuckets).
+    // queued에는 아직 꺼내지 않아 기록에 없는 메시지(들어온 수로 추정)도 더해 준다.
+    void GetWindows(size_t n, std::vector<std::vector<WinEntry> >& out, uint64_t& firstWin);
+    // 창 [win0, win1)을 합친 메시지별 몫 (queued는 그 사이의 최댓값)
+    void GetWindowTotals(uint64_t win0, uint64_t win1, std::vector<WinEntry>& out);
+    // [qpcFrom, qpcTo]에 걸친 일 (1ms 넘게 걸린 것만, 끝난 순서대로)
+    void GetSpans(uint64_t qpcFrom, uint64_t qpcTo, std::vector<WorkSpan>& out);
+    uint64_t BucketQpc(uint64_t idx) const;  // 칸이 시작하는 시각
     // 필터에 맞는 최근 maxRows건 (시간순)
     void CopyHistory(std::vector<MqmRecord>& out, const LogFilter& f, size_t maxRows);
     void CopyRange(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MqmRecord>& out);
@@ -168,6 +207,14 @@ private:
     Bucket* BucketAt(uint64_t idx);
     uint64_t BucketIndex(uint64_t qpc) const;
     void AddSpan(uint64_t startQpc, uint64_t dur, int field);
+    struct WinItem {
+        uint32_t count, over, maxUs, queued, posted;
+        uint64_t us;
+        WinItem() : count(0), over(0), maxUs(0), queued(0), posted(0), us(0) {}
+    };
+    typedef std::map<uint64_t, WinItem> Win;
+    Win* WinAt(uint64_t win);
+    void AddWinSpan(uint64_t key, uint64_t startQpc, uint64_t dur);
     void AddOne(const MqmRecord& r);
     void SetDepth(uint64_t qpc, int32_t depth);
     void PushSample(const StackSample& s);
@@ -198,7 +245,6 @@ private:
     std::deque<PostCnt> m_postCnts;
     uint64_t m_cntStartQpc;  // 세기 시작한 시각 (0 = 세지 않음)
     bool     m_cntNative;    // 카운터 표에서 받고 있다
-    uint64_t m_lastPostRecQpc;  // 마지막 POST 레코드의 시각 (있으면 시계열의 post 수는 그쪽에서 센다)
     void PushPostCount(uint64_t qpc0, uint64_t qpc1, uint32_t message, uint32_t count);
 
     std::vector<MqmRecord> m_hist;
@@ -224,6 +270,11 @@ private:
     std::vector<Bucket> m_buckets;
     uint64_t m_bucketFirst, m_bucketLast;
     bool     m_bucketAny;
+
+    std::vector<Win> m_wins;  // 1초 창 (메시지별), 원형
+    uint64_t m_winFirst, m_winLast;
+    bool     m_winAny;
+    std::deque<WorkSpan> m_spans;  // 끝난 순서대로
 
     Totals   m_tot;
     bool     m_trigPending;

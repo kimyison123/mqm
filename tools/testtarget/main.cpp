@@ -11,6 +11,8 @@
 //     jam      : 처리(건당 1ms)보다 빨리 서로 다른 메시지 셋을 계속 post해 큐가 한도까지 밀린다.
 //                세 번째 인자 = 실제로 큐에 밀린 수를 0.2초마다 적을 파일 (mqm의 추정값과 비교용)
 //     mix      : flood + slow + sent
+//     phases   : 원인이 다른 문제를 차례로 일으킨다 (그래프의 원인 판정 확인용, 33초).
+//                3초 뒤 폭주 4초(8초 동안 빠짐) -> 느린 처리 5초 -> Sent 끼어들기 5초 -> 펌프 밖 작업 4초
 //   시나리오를 주지 않으면 메뉴에서 고른다. 초를 주면 그 시간 뒤에 스스로 끝난다.
 #include <windows.h>
 #include <shellapi.h>
@@ -32,8 +34,8 @@ static HWND g_hwnd;
 static volatile LONG g_flood, g_slow, g_sent, g_idle, g_quit;
 static volatile LONG g_nFlood, g_nSlow, g_nSent, g_nOverflow, g_nPostFail;
 static LARGE_INTEGER g_freq;
-static double g_sentMs = 30.0;
-static volatile LONG g_jam, g_jamPosted[3], g_jamDone[3], g_jamFail;
+static double g_sentMs = 30.0, g_idleMs = 150.0;
+static volatile LONG g_jam, g_jamOn = 1, g_jamPosted[3], g_jamDone[3], g_jamFail;
 static wchar_t g_jamFile[MAX_PATH];
 
 static void Spin(double ms)  // CPU를 쓰면서 지정한 시간만큼 머문다
@@ -85,13 +87,37 @@ static DWORD WINAPI JamThread(LPVOID)
     static const int kind[7] = { 0, 0, 0, 0, 1, 1, 2 };
     int n = 0;
     while (!g_quit) {
-        for (int i = 0; i < 30 && !g_quit; i++, n++) {
+        for (int i = 0; i < 30 && !g_quit && g_jamOn; i++, n++) {
             int k = kind[n % 7];
             if (PostMessageW(g_hwnd, WM_JAM + k, 0, 0)) InterlockedIncrement(&g_jamPosted[k]);
             else InterlockedIncrement(&g_jamFail);
         }
         Sleep(10);
     }
+    return 0;
+}
+
+// 원인이 다른 문제를 차례로 일으킨다.
+static DWORD WINAPI PhaseThread(LPVOID)
+{
+    Sleep(3000);
+    g_jamOn = 1;                 // 폭주: 처리(초당 1,000건)의 세 배로 4초 -> 8,000건쯤 쌓이고 8초 동안 빠진다
+    Sleep(4000);
+    g_jamOn = 0;
+    Sleep(10000);
+    g_slow = 1;                  // 느린 처리: 300ms짜리를 500ms마다
+    Sleep(5000);
+    g_slow = 0;
+    Sleep(1000);
+    g_sentMs = 300.0;            // Sent 끼어들기: 다른 스레드가 보낸 메시지 처리에 300ms씩
+    g_sent = 1;
+    Sleep(5000);
+    g_sent = 0;
+    Sleep(1000);
+    g_idleMs = 350.0;            // 펌프 밖 작업: 메시지 사이에 350ms씩
+    g_idle = 1;
+    Sleep(4000);
+    g_idle = 0;
     return 0;
 }
 
@@ -302,6 +328,11 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
         return RunBench(argc >= 4 ? argv[3] : L"bench.txt");
     }
     SetTimer(g_hwnd, TIMER_PAINT, 500, NULL);
+    if (!lstrcmpiW(scenario, L"phases")) {
+        g_jamOn = 0;
+        CloseHandle(CreateThread(NULL, 0, JamThread, NULL, 0, NULL));
+        CloseHandle(CreateThread(NULL, 0, PhaseThread, NULL, 0, NULL));
+    }
     if (!lstrcmpiW(scenario, L"jam")) {
         lstrcpynW(g_jamFile, argc >= 4 ? argv[3] : L"jam.txt", MAX_PATH);
         CloseHandle(CreateThread(NULL, 0, JamLogThread, NULL, 0, NULL));
@@ -325,7 +356,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
                 DispatchMessageW(&msg);
             }
             if (quit) break;
-            Spin(150.0);
+            Spin(g_idleMs);
         } else {
             BOOL r = GetMessageW(&msg, NULL, 0, 0);
             if (r <= 0) break;

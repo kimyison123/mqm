@@ -86,6 +86,8 @@
   <ItemGroup>
     <ClCompile Include="main.cpp" />
     <ClCompile Include="..\..\core\analyzer.cpp" />
+    <ClCompile Include="..\..\core\diagnose.cpp" />
+    <ClCompile Include="..\..\core\graphview.cpp" />
     <ClCompile Include="..\..\core\format.cpp" />
     <ClCompile Include="..\..\core\hotspots.cpp" />
     <ClCompile Include="..\..\core\logfile.cpp" />
@@ -98,6 +100,8 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\core\analyzer.h" />
+    <ClInclude Include="..\..\core\diagnose.h" />
+    <ClInclude Include="..\..\core\graphview.h" />
     <ClInclude Include="..\..\core\format.h" />
     <ClInclude Include="..\..\core\logfile.h" />
     <ClInclude Include="..\..\core\monitor.h" />

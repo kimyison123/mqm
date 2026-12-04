@@ -20,7 +20,7 @@ for ARCH in x86_64 i686; do
   $CXX -O2 -fno-omit-frame-pointer $DEFS $WARN -shared -static -o "$OUT/mqmhook$BITS.dll" \
       hook/mqmhook.cpp "$OBJ"/mh_*.o hook/mqmhook.def -Wl,--enable-stdcall-fixup -luser32
   $CXX -O2 $DEFS $WARN -static -o "$OUT/mqmcli$BITS.exe" tools/mqmcli/main.cpp core/*.cpp \
-      -ldbghelp -lpsapi -lshell32 -ladvapi32 -luser32
+      -ldbghelp -lpsapi -lshell32 -ladvapi32 -luser32 -lgdi32
   $CXX -O2 $DEFS $WARN -static -mwindows -o "$OUT/testtarget$BITS.exe" tools/testtarget/main.cpp \
       -lshell32 -luser32 -lgdi32
   echo "built $BITS-bit"
