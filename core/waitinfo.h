@@ -52,6 +52,14 @@ private:
     void*   m_close;
 };
 
+// 임계 영역은 Wait Chain Traversal이 쥔 스레드를 알려 주지 않는다 (Windows 10 이후). 대신 직접 찾는다.
+// words(기다리는 스레드의 레지스터와 스택 맨 위의 값들) 가운데 "다른 스레드가 쥐고 있고 기다리는 스레드가 있는
+// 임계 영역"을 가리키는 값을 찾아, 그것을 쥔 스레드를 돌려준다. 대상의 메모리를 읽기만 한다.
+bool FindContendedCriticalSection(HANDLE hProcess, DWORD pid, DWORD waiterTid, const std::vector<uint64_t>& words,
+                                  uint64_t& csAddr, DWORD& ownerTid);
+// 스택 맨 위가 락(임계 영역, SRW 락, 조건 변수)을 기다리는 시스템 호출인가
+bool IsLockWaitTop(SymbolResolver& sym, const std::vector<uint64_t>& frames);
+
 // ---- 표시 ----
 
 // 대기 사슬을 한 줄로: "임계 영역 → 스레드 1234 (실행 중)". 기다리는 대상을 모르면 빈 문자열.

@@ -115,16 +115,14 @@ foreach ($bits in 64, 32) {
         "Sleep"                              = '대기 중 \(CPU \d+%\) · Sleep'
         "뮤텍스와 그것을 쥔 스레드"          = '뮤텍스 → 스레드 \d+'
         "SendMessage와 받는 스레드"          = 'SendMessage 응답 → 스레드 \d+'
-        "임계 영역"                          = '임계 영역'
+        "임계 영역과 그것을 쥔 스레드"       = '임계 영역 → 스레드 \d+'
+        "막고 있던 스레드가 하던 일 (임계 영역)" = 'WorkerHoldsCriticalSection'
         "막고 있던 스레드의 호출 스택"       = '막고 있던 스레드 \d+'
         "막고 있던 스레드가 하던 일 (뮤텍스)" = 'WorkerHoldsMutex'
     }
     foreach ($name in $checks.Keys) {
         if ($out -notmatch $checks[$name]) { Write-Host "실패: $name - 출력에 없음 ($($checks[$name]))"; $failed = $true }
     }
-    # 임계 영역은 Windows 버전에 따라 쥔 스레드까지 따라가지 못할 수 있다. 결과만 적어 둔다.
-    if ($out -match '임계 영역 → 스레드 \d+') { Write-Host "참고: 임계 영역을 쥔 스레드까지 따라감" }
-    else { Write-Host "참고: 임계 영역을 쥔 스레드는 따라가지 못함 (대기 종류만 표시)" }
 }
 
 # 영영 끝나지 않는 처리. testtarget deadlock은 3초 뒤 UI 스레드와 워커가 임계 영역 둘을 엇갈려 쥔다.
@@ -144,11 +142,12 @@ foreach ($bits in 64, 32) {
     if ($code -ne 0) { Write-Host "실패: mqmcli 종료 코드 $code"; $failed = $true; continue }
     if (-not $out.Contains("끝나지 않음")) { Write-Host "실패: 끝나지 않은 처리가 문제 구간으로 잡히지 않음"; $failed = $true }
     if ($out -notmatch '대기 중 \(CPU \d+%\)') { Write-Host "실패: 멈춘 방식(대기 중)이 나오지 않음"; $failed = $true }
-    if ($out.Contains("교착 상태")) { Write-Host "참고: 교착 상태로 판정함" }
-    else { Write-Host "참고: 교착 상태로는 판정하지 못함 (임계 영역을 쥔 스레드를 따라가지 못함)" }
+    if (-not $out.Contains("교착 상태")) { Write-Host "실패: 교착 상태로 판정하지 못함"; $failed = $true }
+    if ($out -notmatch '임계 영역 → 스레드 \d+ → 임계 영역 → 스레드 \d+ \(기다리는 스레드 자신\)') { Write-Host "실패: 교착의 사슬이 나오지 않음"; $failed = $true }
     # 저장한 기록을 다시 읽어도 같아야 한다.
     $again = & "$Bin\mqmcli$bits.exe" load $file 2>&1 | Out-String
     if (-not $again.Contains("끝나지 않음")) { Write-Host "실패: 저장한 기록에 끝나지 않은 처리가 없음"; $failed = $true }
+    if (-not $again.Contains("교착 상태")) { Write-Host "실패: 저장한 기록에 교착 상태가 없음"; $failed = $true }
 }
 
 # 큐 내용 추정값을 실제 값과 견준다. testtarget jam은 처리보다 빨리 post해 큐가 한도까지 밀리고,

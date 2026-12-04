@@ -200,10 +200,17 @@ BOOL CALLBACK ReadStackMem(HANDLE hProcess, DWORD64 addr, PVOID buf, DWORD size,
 
 }  // namespace
 
+HANDLE SymbolResolver::ProcessHandle()
+{
+    AutoLock lk(m_lock);
+    return m_hProcess;
+}
+
 bool SymbolResolver::CaptureStack(HANDLE hThread, std::vector<uint64_t>& frames, uint64_t& qpc,
-                                  uint32_t& suspendedUs, size_t maxFrames)
+                                  uint32_t& suspendedUs, size_t maxFrames, std::vector<uint64_t>* words)
 {
     frames.clear();
+    if (words) words->clear();
     qpc = 0;
     suspendedUs = 0;
     HANDLE hp;
@@ -245,6 +252,21 @@ bool SymbolResolver::CaptureStack(HANDLE hThread, std::vector<uint64_t>& frames,
     uint64_t t1 = QpcNow();
     suspendedUs = (uint32_t)((t1 - t0) * 1000000ull / (uint64_t)QpcFreq());
     if (!ok) return false;
+    if (words) {
+#if defined(_M_X64) || defined(__x86_64__)
+        const uint64_t regs[] = {ctx.Rcx, ctx.Rbx, ctx.Rsi, ctx.Rdi, ctx.R12, ctx.R13, ctx.R14, ctx.R15,
+                                 ctx.Rdx, ctx.R8,  ctx.R9,  ctx.Rax, ctx.Rbp, ctx.R10, ctx.R11};
+#else
+        const uint64_t regs[] = {ctx.Ecx, ctx.Ebx, ctx.Esi, ctx.Edi, ctx.Edx, ctx.Eax, ctx.Ebp};
+#endif
+        words->assign(regs, regs + sizeof(regs) / sizeof(regs[0]));
+        const size_t n = len / sizeof(void*) < 160 ? len / sizeof(void*) : 160;
+        for (size_t i = 0; i < n; i++) {
+            uintptr_t v;
+            memcpy(&v, &copy[i * sizeof(void*)], sizeof(v));
+            words->push_back((uint64_t)v);
+        }
+    }
 
     // 2) 복사본으로 스택을 따라 올라간다. DbgHelp는 한 번에 한 스레드만 쓸 수 있다.
     AutoLock lk(m_lock);

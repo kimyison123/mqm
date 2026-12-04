@@ -79,10 +79,17 @@ struct KindRule {
 // 임계 영역, SRW 락, 조건 변수, WaitOnAddress는 모두 같은 시스템 호출로 기다린다. 어느 것인지는 더 아래 프레임으로 가린다.
 const wchar_t kLockWait[] = L"락 대기";
 const KindRule kLocks[] = {
-    {L"CriticalSection", L"임계 영역 대기"},
-    {L"SRWLock", L"SRW 락 대기"},
     {L"ConditionVariable", L"조건 변수 대기"},
+    {L"SRWLock", L"SRW 락 대기"},
+    {L"CriticalSection", L"임계 영역 대기"},
 };
+
+// "모듈!함수+0x12" 또는 "모듈+0x1234"에서 모듈 이름만
+std::wstring ModuleName(const std::wstring& text)
+{
+    size_t end = text.find_first_of(L"!+");
+    return end == std::wstring::npos ? text : text.substr(0, end);
+}
 // 위에서부터 먼저 맞는 것을 쓴다.
 const KindRule kKinds[] = {
     {L"DelayExecution", L"Sleep"},
@@ -289,7 +296,8 @@ std::wstring ChainText(const std::vector<WaitNode>& chain)
             s += Fmt(L"스레드 %u", n.tid);
             if (!n.name.empty()) s += L" [" + n.name + L"]";
             if (i + 1 == chain.size()) {
-                if (n.status == WctStatusRunning) s += L" (실행 중)";
+                if (n.tid == chain[0].tid && n.pid == chain[0].pid) s += L" (기다리는 스레드 자신)";
+                else if (n.status == WctStatusRunning) s += L" (실행 중)";
                 else if (n.status == WctStatusBlocked) s += L" (대기 중)";
                 else if (n.status == WctStatusNoAccess) s += L" (조회 권한 없음)";
             }
@@ -315,15 +323,70 @@ std::wstring WaitKindText(SymbolResolver& sym, const std::vector<uint64_t>& fram
         for (size_t k = 0; k < sizeof(kKinds) / sizeof(kKinds[0]); k++) {
             if (f.find(kKinds[k].part) == std::wstring::npos) continue;
             if (kKinds[k].text != kLockWait) return kKinds[k].text;
-            for (size_t j = i; j < frames.size() && j < i + 8; j++) {
-                std::wstring g = j == i ? f : FuncName(sym.Resolve(frames[j]));
-                for (size_t m = 0; m < sizeof(kLocks) / sizeof(kLocks[0]); m++)
-                    if (g.find(kLocks[m].part) != std::wstring::npos) return kLocks[m].text;
-            }
-            return L"락 대기 (임계 영역 · SRW 락 · 조건 변수 · WaitOnAddress 중 하나)";
+            // 어느 락인지는 그 모듈로 들어온 첫 함수(대상 코드가 부른 공개 함수)의 이름으로 가린다.
+            // 그 사이의 내부 함수는 심볼 파일이 없으면 엉뚱한 이름으로 나오므로 보지 않는다.
+            size_t j = i;
+            const std::wstring mod = ModuleName(sym.Resolve(frames[i]));
+            while (j + 1 < frames.size() && j < i + 10 && ModuleName(sym.Resolve(frames[j + 1])) == mod) j++;
+            const std::wstring g = FuncName(sym.Resolve(frames[j]));
+            for (size_t m = 0; m < sizeof(kLocks) / sizeof(kLocks[0]); m++)
+                if (g.find(kLocks[m].part) != std::wstring::npos) return kLocks[m].text;
+            return L"락 대기 (임계 영역 · SRW 락 · 조건 변수 중 하나)";
         }
     }
     return std::wstring();
+}
+
+bool IsLockWaitTop(SymbolResolver& sym, const std::vector<uint64_t>& frames)
+{
+    if (frames.empty()) return false;
+    const std::wstring f = FuncName(sym.Resolve(frames[0]));
+    return f.find(L"WaitForAlertByThreadId") != std::wstring::npos || f.find(L"WaitForKeyedEvent") != std::wstring::npos;
+}
+
+bool FindContendedCriticalSection(HANDLE hProcess, DWORD pid, DWORD waiterTid, const std::vector<uint64_t>& words,
+                                  uint64_t& csAddr, DWORD& ownerTid)
+{
+    csAddr = 0;
+    ownerTid = 0;
+    if (!hProcess) return false;
+    std::vector<uint64_t> tried;
+    for (size_t i = 0; i < words.size(); i++) {
+        const uint64_t p = words[i];
+        if (p < 0x10000 || (p & (sizeof(void*) - 1)) != 0) continue;
+        bool dup = false;
+        for (size_t k = 0; k < tried.size() && !dup; k++) dup = tried[k] == p;
+        if (dup) continue;
+        tried.push_back(p);
+
+        RTL_CRITICAL_SECTION cs;
+        SIZE_T got = 0;
+        if (!ReadProcessMemory(hProcess, (LPCVOID)(uintptr_t)p, &cs, sizeof(cs), &got) || got != sizeof(cs)) continue;
+        // 누가 쥐고 있고(맨 아래 비트 0), 기다리는 스레드가 하나 이상 있어야 한다.
+        const uint32_t lc = (uint32_t)cs.LockCount;
+        if ((lc & 1) != 0 || (lc & 0x80000000u) == 0 || ((~lc) >> 2) == 0) continue;
+        if (cs.RecursionCount < 1 || cs.RecursionCount > 100000) continue;
+        const uintptr_t owner = (uintptr_t)cs.OwningThread;
+        if (owner == 0 || owner > 0x00FFFFFFu || (owner & 3) != 0 || (DWORD)owner == waiterTid) continue;
+        // 디버그 정보가 있으면 그것이 이 임계 영역을 되가리켜야 한다. 없으면 -1이다.
+        const uintptr_t dbg = (uintptr_t)cs.DebugInfo;
+        if (dbg != (uintptr_t)-1) {
+            if (dbg < 0x10000) continue;
+            RTL_CRITICAL_SECTION_DEBUG d;
+            if (!ReadProcessMemory(hProcess, (LPCVOID)dbg, &d, sizeof(d), &got) || got != sizeof(d)) continue;
+            if ((uintptr_t)d.CriticalSection != (uintptr_t)p) continue;
+        }
+        // 쥔 스레드가 이 프로세스에 실제로 있는 스레드여야 한다.
+        HANDLE ht = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)owner);
+        if (!ht) continue;
+        const bool ours = GetProcessIdOfThread(ht) == pid;
+        CloseHandle(ht);
+        if (!ours) continue;
+        csAddr = p;
+        ownerTid = (DWORD)owner;
+        return true;
+    }
+    return false;
 }
 
 const wchar_t* StallKindName(double cpuPct)

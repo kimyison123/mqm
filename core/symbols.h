@@ -45,8 +45,10 @@ public:
     // (수십~수백 µs), 스택을 따라 올라가는 일은 스레드를 다시 돌린 뒤에 복사본으로 한다.
     // frames[0]은 그 순간 실행 중이던 곳(+1, 다른 주소와 같은 방식으로 조회할 수 있게), 뒤로 갈수록 호출한 쪽.
     // qpc에는 멈춘 시각, suspendedUs에는 멈춰 있던 시간을 돌려준다.
+    // words를 주면 그 순간의 레지스터 값과 스택 맨 위의 값들을 담아 준다 (기다리던 락을 찾는 데 쓴다).
     bool CaptureStack(HANDLE hThread, std::vector<uint64_t>& frames, uint64_t& qpc, uint32_t& suspendedUs,
-                      size_t maxFrames);
+                      size_t maxFrames, std::vector<uint64_t>* words = NULL);
+    HANDLE ProcessHandle();
     // 소스 위치를 알면 true. out[0]이 가장 안쪽이다.
     bool GetSource(uint64_t addr, SourceChain& out);
     void GetSources(SourceList& out);

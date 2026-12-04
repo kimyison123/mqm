@@ -377,6 +377,52 @@ void Monitor::ThreadLoop()
     }
 }
 
+namespace {
+
+// tid가 임계 영역을 기다리고 있으면 사슬 끝에 "임계 영역 → 그것을 쥔 스레드"를 붙인다.
+bool AppendCsOwner(SymbolResolver& sym, DWORD pid, DWORD tid, const std::vector<uint64_t>& frames,
+                   const std::vector<uint64_t>& words, std::vector<WaitNode>& chain)
+{
+    if (words.empty() || !IsLockWaitTop(sym, frames)) return false;
+    uint64_t cs = 0;
+    DWORD owner = 0;
+    if (!FindContendedCriticalSection(sym.ProcessHandle(), pid, tid, words, cs, owner)) return false;
+    if (chain.empty()) {
+        WaitNode self;
+        self.type = 8;    // WctThreadType
+        self.status = 3;  // WctStatusBlocked
+        self.pid = pid;
+        self.tid = tid;
+        chain.push_back(self);
+    }
+    WaitNode lock;
+    lock.type = 1;    // WctCriticalSectionType
+    lock.status = 6;  // WctStatusOwned
+    chain.push_back(lock);
+    WaitNode th;
+    th.type = 8;
+    th.pid = pid;
+    th.tid = owner;
+    chain.push_back(th);
+    return true;
+}
+
+// UI 스레드가 아닌 스레드의 호출 스택을 채집한다. 핸들은 열어 둔 것을 다시 쓴다.
+bool CaptureOther(SymbolResolver& sym, std::map<DWORD, HANDLE>& handles, DWORD tid, std::vector<uint64_t>& frames,
+                  std::vector<uint64_t>& words)
+{
+    frames.clear();
+    words.clear();
+    HANDLE& h = handles[tid];
+    if (!h) h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
+    if (!h) return false;
+    uint64_t at = 0;
+    uint32_t stopUs = 0;
+    return sym.CaptureStack(h, frames, at, stopUs, MQM_SAMPLE_MAX_FRAMES, &words);
+}
+
+}  // namespace
+
 DWORD WINAPI Monitor::SampleEntry(LPVOID p)
 {
     ((Monitor*)p)->SampleLoop();
@@ -499,10 +545,10 @@ void Monitor::SampleLoop()
         }
         if (now < nextAt || periodCount >= kSampleMaxPerPeriod) continue;
 
-        std::vector<uint64_t> frames;
+        std::vector<uint64_t> frames, words;
         uint64_t at = 0;
         uint32_t stopUs = 0;
-        bool ok = m_sym.CaptureStack(m_hTargetThread, frames, at, stopUs, MQM_SAMPLE_MAX_FRAMES);
+        bool ok = m_sym.CaptureStack(m_hTargetThread, frames, at, stopUs, MQM_SAMPLE_MAX_FRAMES, &words);
         periodCount++;
         nextAt = QpcNow() + (uint64_t)(periodCount < kSampleFastCount ? kSampleFastMs : kSampleSlowMs) * freq / 1000;
         if (stopUs) {
@@ -547,25 +593,50 @@ void Monitor::SampleLoop()
             }
         }
         // 멈춘 방식 2: 기다리고 있다면 무엇을, 그것을 누가 쥐고 있나
-        if (wctOk) {
+        {
             bool cycle = false;
-            if (wct.Get(m_tid, m_pid, s.chain, cycle)) {
-                if (cycle) s.flags |= MQM_SI_DEADLOCK;
-                if (s.chain.size() <= 1) s.chain.clear();  // 기다리는 대상을 알 수 없다 (또는 기다리지 않는다)
+            if (wctOk && wct.Get(m_tid, m_pid, s.chain, cycle) && cycle) s.flags |= MQM_SI_DEADLOCK;
+            if (s.chain.size() <= 1) {
+                // 기다리는 대상을 Windows가 알려 주지 않는다 (또는 기다리지 않는다). 임계 영역이면 직접 찾는다.
+                s.chain.clear();
+                AppendCsOwner(m_sym, m_pid, m_tid, frames, words, s.chain);
             }
             // 사슬에서 처음 나오는 "우리 프로세스의 다른 스레드"가 UI 스레드를 직접 막고 있는 스레드다. 그 스택도 채집한다.
+            std::vector<uint64_t> curFrames, curWords;
             for (size_t i = 1; i < s.chain.size(); i++) {
                 const WaitNode& n = s.chain[i];
                 if (n.type != 8 /* WctThreadType */ || n.pid != m_pid || n.tid == m_tid || n.tid == 0) continue;
-                HANDLE& ho = owners[n.tid];
-                if (!ho) ho = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, n.tid);
-                if (ho) {
-                    uint64_t atOwner = 0;
-                    uint32_t stopOwner = 0;
-                    if (m_sym.CaptureStack(ho, s.ownerFrames, atOwner, stopOwner, MQM_SAMPLE_MAX_FRAMES)) s.ownerTid = n.tid;
-                    else s.ownerFrames.clear();
+                if (CaptureOther(m_sym, owners, n.tid, curFrames, curWords)) {
+                    s.ownerFrames = curFrames;
+                    s.ownerTid = n.tid;
                 }
                 break;
+            }
+            // 사슬이 그 스레드에서 끝났으면 한 걸음씩 더 따라간다: 그 스레드는 또 무엇을 기다리나.
+            // (임계 영역은 Windows가 이어 주지 않으므로, 임계 영역이 낀 교착은 이렇게 해야 드러난다.)
+            for (int hop = 0; hop < 3 && !(s.flags & MQM_SI_DEADLOCK) && s.chain.size() >= 3; hop++) {
+                const WaitNode last = s.chain.back();
+                if (last.type != 8 || last.pid != m_pid || last.tid == 0 || last.tid == m_tid) break;
+                if (hop > 0 || last.tid != s.ownerTid) {
+                    if (!CaptureOther(m_sym, owners, last.tid, curFrames, curWords)) break;
+                }
+                const size_t before = s.chain.size();
+                std::vector<WaitNode> sub;
+                bool subCycle = false;
+                if (wctOk && wct.Get(last.tid, m_pid, sub, subCycle) && !sub.empty()) {
+                    s.chain.back().status = sub[0].status;  // 실행 중인지 기다리는 중인지
+                    for (size_t i = 1; i < sub.size(); i++) s.chain.push_back(sub[i]);
+                    if (subCycle) s.flags |= MQM_SI_DEADLOCK;
+                }
+                if (s.chain.size() == before) AppendCsOwner(m_sym, m_pid, last.tid, curFrames, curWords, s.chain);
+                if (s.chain.size() == before) break;
+                // 이미 나온 스레드로 돌아왔으면 한 바퀴 돈 것이다.
+                for (size_t i = before; i < s.chain.size(); i++) {
+                    const WaitNode& n = s.chain[i];
+                    if (n.type != 8 || n.tid == 0) continue;
+                    for (size_t k = 0; k < before; k++)
+                        if (s.chain[k].type == 8 && s.chain[k].tid == n.tid && s.chain[k].pid == n.pid) s.flags |= MQM_SI_DEADLOCK;
+                }
             }
         }
         m_an.AddSample(s);
