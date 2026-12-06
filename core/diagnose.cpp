@@ -135,7 +135,6 @@ void FindIncidents(const std::vector<Bucket>& series, uint64_t first, uint32_t t
             in.maxDurUs = 0;
             in.posted = in.dqPosted = in.postFail = 0;
             uint64_t sh = 0, sl = 0, se = 0, ga = 0;
-            uint64_t cpu = 0, cpuSpan = 0, cpuBusy = 0;  // CPU 시간을 잰 칸만
             uint64_t waitBucket = b0;
             for (uint64_t b = b0; b < b1; b++) {
                 const Bucket& bk = series[(size_t)(b - first)];
@@ -149,11 +148,6 @@ void FindIncidents(const std::vector<Bucket>& series, uint64_t first, uint32_t t
                 sh += bk.busyUs > bk.slowUs ? bk.busyUs - bk.slowUs : 0;
                 se += bk.sentUs;
                 ga += bk.gapUs;
-                if (bk.cpuSpanUs) {
-                    cpu += bk.cpuUs;
-                    cpuSpan += bk.cpuSpanUs;
-                    cpuBusy += (uint64_t)bk.busyUs + bk.sentUs + bk.gapUs;
-                }
             }
             if (in.maxDepth <= 0) in.peakBucket = waitBucket;
             double span = (double)(b1 - b0) * kBucketMs * 1000.0;
@@ -161,12 +155,6 @@ void FindIncidents(const std::vector<Bucket>& series, uint64_t first, uint32_t t
             in.slowPct = (double)sl * 100.0 / span;
             in.sentPct = (double)se * 100.0 / span;
             in.gapPct = (double)ga * 100.0 / span;
-            in.cpuPct = cpuSpan ? (double)cpu * 100.0 / (double)cpuSpan : -1.0;
-            in.cpuOfBusyPct = -1.0;
-            if (cpuSpan && cpuBusy >= cpuSpan / 20) {
-                in.cpuOfBusyPct = (double)cpu * 100.0 / (double)cpuBusy;
-                if (in.cpuOfBusyPct > 100.0) in.cpuOfBusyPct = 100.0;
-            }
             out.push_back(in);
         }
         k = e + 1;
@@ -244,9 +232,6 @@ std::wstring DescribeIncident(Analyzer& an, const Incident& in)
         s = L"그동안 오래 걸린 처리가 기록되지 않음";
     }
 
-    // 마지막 처리가 끝나지 않은 채로 관찰이 끝났다 (영영 멈췄거나, 멈춘 대상을 끝냈거나).
-    uint64_t ub = 0;
-    if (an.UnfinishedBucket(ub) && ub + 1 >= in.b0 && ub <= in.b1) s += L" - 끝나지 않음 (관찰을 마칠 때까지 돌아오지 않음)";
     if (in.maxDepth > 0) s += Fmt(L", 큐 최대 %ls건", FmtCount((uint64_t)in.maxDepth).c_str());
     if (in.postFail > 0) s += Fmt(L", post 실패 %ls건", FmtCount(in.postFail).c_str());
     else if (in.maxDepth >= kQueueLimitDiag) s += L" (한도 도달)";

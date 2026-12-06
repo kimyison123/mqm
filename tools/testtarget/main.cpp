@@ -13,10 +13,6 @@
 //     mix      : flood + slow + sent
 //     phases   : 원인이 다른 문제를 차례로 일으킨다 (그래프의 원인 판정 확인용, 33초).
 //                3초 뒤 폭주 4초(8초 동안 빠짐) -> 느린 처리 5초 -> Sent 끼어들기 5초 -> 펌프 밖 작업 4초
-//     block    : UI 스레드가 여러 방식으로 차례로 붙잡힌다 (멈춘 방식 판정 확인용, 방식마다 4초, 26초).
-//                임계 영역 -> 뮤텍스 -> 다른 스레드로 SendMessage -> 이벤트 대기 -> Sleep -> CPU 계산
-//                block-cs, block-mutex, block-send, block-event, block-sleep, block-cpu : 그중 하나만 계속
-//     deadlock : 3초 뒤 UI 스레드와 워커 스레드가 임계 영역 둘을 엇갈려 쥐어 영영 멈춘다
 //   시나리오를 주지 않으면 메뉴에서 고른다. 초를 주면 그 시간 뒤에 스스로 끝난다.
 #include <windows.h>
 #include <shellapi.h>
@@ -31,12 +27,7 @@
 #define WM_BENCH    (WM_APP + 8)   // post로 보내는 벤치마크 메시지
 #define WM_BENCH2   (WM_APP + 9)   // 같은 스레드에서 SendMessage로 보내는 벤치마크 메시지
 
-#define WM_BLOCK    (WM_APP + 10)  // wParam = 붙잡히는 방식 (BLOCK_*)
-#define WM_PEERWORK (WM_APP + 11)  // UI 스레드가 다른 스레드의 창으로 SendMessage하는 메시지
-
-enum { ID_FLOOD = 101, ID_SLOW, ID_SENT, ID_IDLE, ID_OVERFLOW, ID_STOP, ID_EXIT, ID_BLOCK, ID_DEADLOCK };
-enum { BLOCK_CS, BLOCK_MUTEX, BLOCK_SEND, BLOCK_EVENT, BLOCK_SLEEP, BLOCK_CPU, BLOCK_KINDS };
-#define BLOCK_MS 400
+enum { ID_FLOOD = 101, ID_SLOW, ID_SENT, ID_IDLE, ID_OVERFLOW, ID_STOP, ID_EXIT };
 #define TIMER_PAINT 2
 
 static HWND g_hwnd;
@@ -55,148 +46,6 @@ static void Spin(double ms)  // CPU를 쓰면서 지정한 시간만큼 머문�
         QueryPerformanceCounter(&b);
         if ((double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)g_freq.QuadPart >= ms) break;
     }
-}
-
-#if defined(_MSC_VER)
-#define NOINLINE __declspec(noinline)
-#else
-#define NOINLINE __attribute__((noinline))
-#endif
-
-// ---- UI 스레드가 붙잡히는 여러 방식 ----
-static volatile LONG g_block;            // 0 = 끔, 1 = 방식을 차례로 바꿈, 2 + n = 방식 n만
-static volatile LONG g_nBlock, g_deadlock;
-static CRITICAL_SECTION g_cs, g_csA, g_csB;
-static HANDLE g_mutex, g_event, g_peerReady;
-static HWND g_peerWnd;
-
-// 워커 쪽: 락을 쥔 채로 하는 일. 스택에서 구분되도록 함수를 나눈다.
-NOINLINE static void WorkerHoldsCriticalSection()
-{
-    EnterCriticalSection(&g_cs);
-    PostMessageW(g_hwnd, WM_BLOCK, BLOCK_CS, 0);
-    Spin(BLOCK_MS);                      // 락을 쥐고 계산 중
-    LeaveCriticalSection(&g_cs);
-}
-
-NOINLINE static void WorkerHoldsMutex()
-{
-    WaitForSingleObject(g_mutex, INFINITE);
-    PostMessageW(g_hwnd, WM_BLOCK, BLOCK_MUTEX, 0);
-    Sleep(BLOCK_MS);                     // 락을 쥐고 자는 중
-    ReleaseMutex(g_mutex);
-}
-
-NOINLINE static void WorkerSignalsLater()
-{
-    PostMessageW(g_hwnd, WM_BLOCK, BLOCK_EVENT, 0);
-    Sleep(BLOCK_MS);
-    SetEvent(g_event);
-}
-
-static DWORD WINAPI BlockThread(LPVOID)
-{
-    DWORD start = 0;
-    while (!g_quit) {
-        LONG mode = g_block;
-        if (!mode) {
-            start = 0;
-            Sleep(50);
-            continue;
-        }
-        if (!start) start = GetTickCount();
-        int kind = mode >= 2 ? (int)(mode - 2) : (int)(((GetTickCount() - start) / 4000) % BLOCK_KINDS);
-        switch (kind) {
-        case BLOCK_CS:    WorkerHoldsCriticalSection(); break;
-        case BLOCK_MUTEX: WorkerHoldsMutex(); break;
-        case BLOCK_EVENT: WorkerSignalsLater(); break;
-        default:
-            PostMessageW(g_hwnd, WM_BLOCK, (WPARAM)kind, 0);
-            Sleep(BLOCK_MS);
-            break;
-        }
-        Sleep(300);
-    }
-    return 0;
-}
-
-// 다른 스레드의 창: UI 스레드가 여기로 SendMessage하면 처리하는 동안 UI 스레드가 기다린다.
-NOINLINE static void PeerSlowWork()
-{
-    Sleep(BLOCK_MS);
-}
-
-static LRESULT CALLBACK PeerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
-{
-    if (msg == WM_PEERWORK) {
-        PeerSlowWork();
-        return 0;
-    }
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-static DWORD WINAPI PeerThread(LPVOID)
-{
-    g_peerWnd = CreateWindowW(L"MqmTestPeer", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, GetModuleHandleW(NULL), NULL);
-    SetEvent(g_peerReady);
-    MSG msg;
-    while (GetMessageW(&msg, NULL, 0, 0) > 0) DispatchMessageW(&msg);
-    return 0;
-}
-
-// UI 쪽: 붙잡히는 곳. 지연 지점이 방식마다 따로 잡히도록 함수를 나눈다.
-NOINLINE static void WaitOnCriticalSection()
-{
-    EnterCriticalSection(&g_cs);
-    LeaveCriticalSection(&g_cs);
-}
-
-NOINLINE static void WaitOnMutex()
-{
-    if (WaitForSingleObject(g_mutex, INFINITE) == WAIT_OBJECT_0) ReleaseMutex(g_mutex);
-}
-
-NOINLINE static void WaitOnOtherThreadWindow()
-{
-    SendMessageW(g_peerWnd, WM_PEERWORK, 0, 0);
-}
-
-NOINLINE static void WaitOnEvent()
-{
-    WaitForSingleObject(g_event, 2000);
-}
-
-NOINLINE static void WaitBySleep()
-{
-    Sleep(BLOCK_MS);
-}
-
-NOINLINE static void BusyCompute()
-{
-    Spin(BLOCK_MS);
-}
-
-// 교착: 워커는 B를 쥐고 A를, UI 스레드는 A를 쥐고 B를 기다린다.
-static DWORD WINAPI DeadlockThread(LPVOID)
-{
-    Sleep(3000);
-    EnterCriticalSection(&g_csB);
-    PostMessageW(g_hwnd, WM_BLOCK, BLOCK_KINDS, 0);
-    while (!g_deadlock) Sleep(1);        // UI 스레드가 A를 쥘 때까지
-    EnterCriticalSection(&g_csA);        // 돌아오지 않는다
-    LeaveCriticalSection(&g_csA);
-    LeaveCriticalSection(&g_csB);
-    return 0;
-}
-
-NOINLINE static void DeadlockOnUiThread()
-{
-    EnterCriticalSection(&g_csA);
-    g_deadlock = 1;
-    Sleep(50);                           // 워커가 A를 기다리기 시작할 틈
-    EnterCriticalSection(&g_csB);        // 돌아오지 않는다
-    LeaveCriticalSection(&g_csB);
-    LeaveCriticalSection(&g_csA);
 }
 
 static DWORD WINAPI FloodThread(LPVOID)
@@ -380,18 +229,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         Spin(g_sentMs);
         InterlockedIncrement(&g_nSent);
         return 0;
-    case WM_BLOCK:
-        switch ((int)wp) {
-        case BLOCK_CS:    WaitOnCriticalSection(); break;
-        case BLOCK_MUTEX: WaitOnMutex(); break;
-        case BLOCK_SEND:  WaitOnOtherThreadWindow(); break;
-        case BLOCK_EVENT: WaitOnEvent(); break;
-        case BLOCK_SLEEP: WaitBySleep(); break;
-        case BLOCK_CPU:   BusyCompute(); break;
-        case BLOCK_KINDS: DeadlockOnUiThread(); break;
-        }
-        InterlockedIncrement(&g_nBlock);
-        return 0;
     case WM_JAM:
     case WM_JAM + 1:
     case WM_JAM + 2:
@@ -409,9 +246,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case ID_SENT: g_sent = !g_sent; break;
         case ID_IDLE: g_idle = !g_idle; break;
         case ID_OVERFLOW: PostOverflow(); break;
-        case ID_BLOCK: g_block = !g_block; break;
-        case ID_DEADLOCK: CloseHandle(CreateThread(NULL, 0, DeadlockThread, NULL, 0, NULL)); break;
-        case ID_STOP: g_flood = g_slow = g_sent = g_idle = g_block = 0; break;
+        case ID_STOP: g_flood = g_slow = g_sent = g_idle = 0; break;
         case ID_EXIT: DestroyWindow(hwnd); break;
         }
         InvalidateRect(hwnd, NULL, TRUE);
@@ -431,8 +266,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         TextOutW(dc, 10, y, line, lstrlenW(line)); y += 22;
         wsprintfW(line, L"Sent %s (처리 %d)   펌프 밖 작업 %s   한도 초과 처리 %d   post 실패 %d",
                   g_sent ? L"ON" : L"off", g_nSent, g_idle ? L"ON" : L"off", g_nOverflow, g_nPostFail);
-        TextOutW(dc, 10, y, line, lstrlenW(line)); y += 22;
-        wsprintfW(line, L"UI 스레드 붙잡기 %s (처리 %d)", g_block ? L"ON" : L"off", g_nBlock);
         TextOutW(dc, 10, y, line, lstrlenW(line));
         EndPaint(hwnd, &ps);
         return 0;
@@ -461,18 +294,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.lpszClassName = L"MqmTestTarget";
     RegisterClassW(&wc);
-    wc.lpfnWndProc = PeerProc;
-    wc.lpszClassName = L"MqmTestPeer";
-    RegisterClassW(&wc);
-
-    InitializeCriticalSection(&g_cs);
-    InitializeCriticalSection(&g_csA);
-    InitializeCriticalSection(&g_csB);
-    g_mutex = CreateMutexW(NULL, FALSE, NULL);
-    g_event = CreateEventW(NULL, FALSE, FALSE, NULL);
-    g_peerReady = CreateEventW(NULL, TRUE, FALSE, NULL);
-    CloseHandle(CreateThread(NULL, 0, PeerThread, NULL, 0, NULL));
-    WaitForSingleObject(g_peerReady, 5000);
 
     HMENU menu = CreateMenu();
     HMENU sub = CreatePopupMenu();
@@ -481,15 +302,13 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
     AppendMenuW(sub, MF_STRING, ID_SENT, L"Sent 끼어들기: 다른 스레드가 SendMessage(WM_APP+3)");
     AppendMenuW(sub, MF_STRING, ID_IDLE, L"펌프 밖 작업: 메시지 사이에 150ms");
     AppendMenuW(sub, MF_STRING, ID_OVERFLOW, L"큐 한도 초과: 15,000건 post");
-    AppendMenuW(sub, MF_STRING, ID_BLOCK, L"UI 스레드 붙잡기: 임계 영역 · 뮤텍스 · SendMessage · 이벤트 · Sleep · CPU (4초씩)");
-    AppendMenuW(sub, MF_STRING, ID_DEADLOCK, L"교착: 3초 뒤 영영 멈춘다");
     AppendMenuW(sub, MF_SEPARATOR, 0, NULL);
     AppendMenuW(sub, MF_STRING, ID_STOP, L"모두 정지");
     AppendMenuW(sub, MF_STRING, ID_EXIT, L"끝내기");
     AppendMenuW(menu, MF_POPUP, (UINT_PTR)sub, L"시나리오");
 
     g_hwnd = CreateWindowW(L"MqmTestTarget", L"mqm 테스트 대상", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
-                           640, 200, NULL, menu, hInst, NULL);
+                           640, 180, NULL, menu, hInst, NULL);
     if (!g_hwnd) return 1;
     ShowWindow(g_hwnd, show);
     UpdateWindow(g_hwnd);
@@ -502,15 +321,6 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
         g_sentMs = 200.0;
     }
     if (!lstrcmpiW(scenario, L"idle")) g_idle = 1;
-    {
-        static const wchar_t* const kBlock[BLOCK_KINDS] = { L"block-cs", L"block-mutex", L"block-send", L"block-event",
-                                                            L"block-sleep", L"block-cpu" };
-        if (!lstrcmpiW(scenario, L"block")) g_block = 1;
-        for (int k = 0; k < BLOCK_KINDS; k++)
-            if (!lstrcmpiW(scenario, kBlock[k])) g_block = 2 + k;
-    }
-    if (!lstrcmpiW(scenario, L"deadlock")) CloseHandle(CreateThread(NULL, 0, DeadlockThread, NULL, 0, NULL));
-    CloseHandle(CreateThread(NULL, 0, BlockThread, NULL, 0, NULL));
     bool overflow = !lstrcmpiW(scenario, L"overflow");
     if (seconds > 0) CloseHandle(CreateThread(NULL, 0, ExitThread_, (LPVOID)(UINT_PTR)seconds, 0, NULL));
     if (!lstrcmpiW(scenario, L"bench")) {

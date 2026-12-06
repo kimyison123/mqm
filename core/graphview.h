@@ -55,7 +55,6 @@ private:
         bool     any;
         uint32_t maxWaitMs, maxDurUs, postFail;
         double   shortPct, slowPct, sentPct, gapPct;
-        double   cpuPct;           // UI 스레드가 CPU를 쓴 비율. 재지 못했으면 음수
         double   rateIn, rateOut;  // 초당. 모르면 음수
         int      depth;            // 측정값 (-1 = 없음)
         int      est;              // 추정값 (-1 = 없음)

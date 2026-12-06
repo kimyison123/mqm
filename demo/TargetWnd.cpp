@@ -20,36 +20,6 @@ void SpinUs(LONG us)
     } while (now.QuadPart < target);
 }
 
-// ③ 느린 핸들러가 멈추는 곳. mqm의 지연 지점에 방식마다 따로 잡히도록 함수를 나눈다.
-__declspec(noinline) void ComputeBusy(LONG ms)
-{
-    SpinUs(ms * 1000);
-}
-
-__declspec(noinline) void WaitForCriticalSection()
-{
-    ::EnterCriticalSection(&g_demo.slowCs);
-    ::LeaveCriticalSection(&g_demo.slowCs);
-}
-
-__declspec(noinline) void WaitForMutex(LONG ms)
-{
-    DWORD r = ::WaitForSingleObject(g_demo.slowMutex, (DWORD)ms * 2 + 2000);
-    if (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED) ::ReleaseMutex(g_demo.slowMutex);
-}
-
-__declspec(noinline) void WaitForEvent(LONG ms)
-{
-    ::WaitForSingleObject(g_demo.slowEvent, (DWORD)ms * 2 + 2000);
-}
-
-__declspec(noinline) void AskOtherThreadWindow(LONG ms)
-{
-    DWORD_PTR result = 0;
-    if (g_demo.hwndPeer)
-        ::SendMessageTimeoutW(g_demo.hwndPeer, WM_DEMO_PEER, (WPARAM)ms, 0, SMTO_NORMAL, (UINT)ms * 2 + 2000, &result);
-}
-
 void RaiseMax(volatile LONG* target, LONG value)
 {
     LONG cur = *target;
@@ -159,19 +129,12 @@ LRESULT CTargetWnd::OnKick(WPARAM wParam, LPARAM)
     return 0;
 }
 
-LRESULT CTargetWnd::OnSlow(WPARAM wParam, LPARAM lParam)
+LRESULT CTargetWnd::OnSlow(WPARAM, LPARAM lParam)
 {
     NoteLatency(lParam);
-    LONG ms = g_demo.slowMs;
-    if (!g_demo.drain && ms > 0) {
-        switch ((int)wParam) {
-        case SLOW_CPU:   ComputeBusy(ms); break;
-        case SLOW_CS:    WaitForCriticalSection(); break;
-        case SLOW_MUTEX: WaitForMutex(ms); break;
-        case SLOW_EVENT: WaitForEvent(ms); break;
-        case SLOW_SEND:  AskOtherThreadWindow(ms); break;
-        default:         ::Sleep((DWORD)ms); break;
-        }
+    if (!g_demo.drain) {
+        LONG ms = g_demo.slowMs;
+        if (ms > 0) ::Sleep((DWORD)ms);
     }
     InterlockedIncrement64(&g_demo.slowDone);
     return 0;

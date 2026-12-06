@@ -3,7 +3,6 @@
 
 #include "analyzer.h"
 #include "symbols.h"
-#include "waitinfo.h"
 #include <map>
 
 namespace mqm {
@@ -25,9 +24,6 @@ struct HotSpot {
     uint64_t     count;     // 이 지점에서 잡힌 표본 수
     uint64_t     lastQpc;   // 마지막으로 잡힌 시각
     std::vector<uint64_t> seqs;  // 최근 표본의 일련번호 (오래된 것부터, 최대 kHotKeep개)
-    // 이 지점에서 멈춰 있던 방식: CPU를 쓴 비율과, 기다렸다면 가장 자주 나온 대상
-    StallSummary stall;
-    std::map<std::wstring, std::pair<uint64_t, uint32_t> > waits;  // 대상 -> (횟수, 쥔 스레드)
     HotSpot() : line(0), count(0), lastQpc(0) {}
 };
 

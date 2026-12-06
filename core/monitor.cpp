@@ -1,9 +1,6 @@
 #include "monitor.h"
 #include "msgnames.h"
 #include "targets.h"
-#include "waitinfo.h"
-#include <deque>
-#include <map>
 #include <string.h>
 
 #ifndef ERROR_NOT_ENOUGH_QUOTA
@@ -14,7 +11,7 @@ namespace mqm {
 
 Monitor::Monitor()
     : m_hThread(NULL), m_hStop(NULL), m_hSampler(NULL), m_hTargetThread(NULL), m_running(false), m_offline(false),
-      m_paused(false), m_targetExited(false), m_unfinishedDone(0), m_pid(0), m_tid(0), m_bits(0), m_queueFull(false), m_sampleCount(0),
+      m_paused(false), m_targetExited(false), m_pid(0), m_tid(0), m_bits(0), m_queueFull(false), m_sampleCount(0),
       m_sampleSumStopUs(0), m_sampleMaxStopUs(0), m_capPending(false), m_capQpc(0), m_capCooldownUntil(0),
       m_capCount(0)
 {
@@ -38,7 +35,6 @@ bool Monitor::Start(DWORD pid, DWORD tid, const MonitorConfig& cfg, std::wstring
     m_offline = false;
     m_paused = false;
     m_targetExited = false;
-    m_unfinishedDone = 0;
     m_pid = pid;
     m_tid = tid;
     m_bits = IsSelf64() ? 64 : 32;
@@ -85,51 +81,8 @@ bool Monitor::Start(DWORD pid, DWORD tid, const MonitorConfig& cfg, std::wstring
     return true;
 }
 
-// 지금 하고 있는 일이 임계보다 오래 걸리고 있으면 그것을 레코드로 만든다.
-bool Monitor::UnfinishedRecord(uint64_t now, MqmRecord& out)
-{
-    MqmHeader* h = m_sess.Header();
-    if (!h) return false;
-    memset(&out, 0, sizeof(out));
-    uint64_t start = 0;
-    if (h->curActive) {
-        start = (uint64_t)ReadI64(&h->curStartQpc);
-        out.type = MQM_REC_MSG;
-        out.message = h->curMessage;
-        out.hwnd = h->curHwnd;
-        out.depth = (uint16_t)h->curDepth;
-        if (!out.hwnd) out.flags |= MQM_F_THREADMSG;
-    } else if ((start = (uint64_t)ReadI64(&h->gapStartQpc)) != 0) {
-        out.type = MQM_REC_GAP;  // 펌프 밖
-    } else if ((start = (uint64_t)ReadI64(&h->sentStartQpc)) != 0) {
-        // 다른 스레드가 보낸 메시지를 처리하다 멈췄다. 어떤 메시지인지는 대상이 끝낸 뒤에야 알려 준다.
-        out.type = MQM_REC_GAP;
-        out.message = MQM_GAP_INPUMP;
-        out.flags |= MQM_F_INPUMP;
-    }
-    if (!start || now <= start) return false;
-    uint32_t thrWait = 0;
-    double thrDur = 0;
-    m_an.GetThresholds(thrWait, thrDur);
-    if (thrDur < 100.0) thrDur = 100.0;
-    if (m_an.TicksToMs(now - start) < thrDur) return false;
-    out.qpc = start;
-    out.dur = now - start;
-    out.flags |= MQM_F_UNFINISHED;
-    return true;
-}
-
-void Monitor::MarkUnfinished()
-{
-    if (!m_running || m_offline || m_paused) return;
-    if (InterlockedExchange(&m_unfinishedDone, 1)) return;
-    MqmRecord r;
-    if (UnfinishedRecord(QpcNow(), r)) m_an.Add(&r, 1, 0);
-}
-
 void Monitor::Stop()
 {
-    MarkUnfinished();
     if (m_hStop) SetEvent(m_hStop);
     if (m_hSampler) {
         WaitForSingleObject(m_hSampler, INFINITE);
@@ -292,8 +245,6 @@ void Monitor::ThreadLoop()
         // 2) 대상 종료 확인
         if (!exitSeen && !m_sess.TargetAlive()) {
             exitSeen = true;
-            // 처리 도중에 대상이 죽었다(멈춘 프로그램을 강제로 끝낸 경우 등). 그 처리를 기록에 남긴다.
-            MarkUnfinished();
             m_targetExited = true;
             AutoLock lk(m_lock);
             m_probes.clear();
@@ -377,52 +328,6 @@ void Monitor::ThreadLoop()
     }
 }
 
-namespace {
-
-// tid가 임계 영역을 기다리고 있으면 사슬 끝에 "임계 영역 → 그것을 쥔 스레드"를 붙인다.
-bool AppendCsOwner(SymbolResolver& sym, DWORD pid, DWORD tid, const std::vector<uint64_t>& frames,
-                   const std::vector<uint64_t>& words, std::vector<WaitNode>& chain)
-{
-    if (words.empty() || !IsLockWaitTop(sym, frames)) return false;
-    uint64_t cs = 0;
-    DWORD owner = 0;
-    if (!FindContendedCriticalSection(sym.ProcessHandle(), pid, tid, words, cs, owner)) return false;
-    if (chain.empty()) {
-        WaitNode self;
-        self.type = 8;    // WctThreadType
-        self.status = 3;  // WctStatusBlocked
-        self.pid = pid;
-        self.tid = tid;
-        chain.push_back(self);
-    }
-    WaitNode lock;
-    lock.type = 1;    // WctCriticalSectionType
-    lock.status = 6;  // WctStatusOwned
-    chain.push_back(lock);
-    WaitNode th;
-    th.type = 8;
-    th.pid = pid;
-    th.tid = owner;
-    chain.push_back(th);
-    return true;
-}
-
-// UI 스레드가 아닌 스레드의 호출 스택을 채집한다. 핸들은 열어 둔 것을 다시 쓴다.
-bool CaptureOther(SymbolResolver& sym, std::map<DWORD, HANDLE>& handles, DWORD tid, std::vector<uint64_t>& frames,
-                  std::vector<uint64_t>& words)
-{
-    frames.clear();
-    words.clear();
-    HANDLE& h = handles[tid];
-    if (!h) h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
-    if (!h) return false;
-    uint64_t at = 0;
-    uint32_t stopUs = 0;
-    return sym.CaptureStack(h, frames, at, stopUs, MQM_SAMPLE_MAX_FRAMES, &words);
-}
-
-}  // namespace
-
 DWORD WINAPI Monitor::SampleEntry(LPVOID p)
 {
     ((Monitor*)p)->SampleLoop();
@@ -461,20 +366,6 @@ void Monitor::SampleLoop()
     uint64_t quietSince = 0;   // 추적되는 일이 없는 상태가 이어진 시작 시각 (0 = 지금 무언가 하는 중)
     std::set<uint64_t> seen;   // 이미 변환해 둔 주소
 
-    // UI 스레드가 쓴 CPU 시간을 10ms마다 읽어 둔다 (조회만 하므로 대상에는 부담이 없다).
-    struct CpuPoint {
-        uint64_t qpc;
-        CpuStamp st;
-    };
-    CpuClock cpu;
-    std::deque<CpuPoint> cpuRing;  // 최근 8초
-    CpuPoint prevCpu;              // 이번 "긴 처리"에서 바로 앞 표본을 채집한 때
-    prevCpu.qpc = 0;
-    // 기다리는 대상을 따라가는 세션. 이 Windows에서 쓸 수 없으면 건너뛴다.
-    WaitChain wct;
-    const bool wctOk = wct.Open();
-    std::map<DWORD, HANDLE> owners;  // 막고 있던 스레드의 핸들 (스택 채집용)
-
     for (;;) {
         if (WaitForSingleObject(m_hStop, 10) != WAIT_TIMEOUT) break;
         MqmHeader* h = m_sess.Header();
@@ -485,26 +376,10 @@ void Monitor::SampleLoop()
             on = m_cfg.sampleStacks;
             thrMs = m_cfg.thrDurMs;
         }
-        if (!h || m_paused || m_targetExited || h->state != MQM_STATE_ATTACHED) {
-            cpuRing.clear();
-            continue;
-        }
+        if (!h || !on || m_paused || m_targetExited || h->state != MQM_STATE_ATTACHED) continue;
         if (thrMs < 20.0) thrMs = 20.0;  // 너무 짧은 처리까지 멈춰 가며 볼 필요는 없다
         const uint64_t thr = (uint64_t)(thrMs * (double)freq / 1000.0);
         uint64_t now = QpcNow();
-
-        {
-            CpuPoint p;
-            p.qpc = now;
-            if (cpu.Read(m_hTargetThread, p.st)) {
-                uint32_t us = 0;
-                if (!cpuRing.empty() && now - cpuRing.back().qpc < freq / 2 && cpu.DeltaUs(cpuRing.back().st, p.st, us))
-                    m_an.AddCpu(cpuRing.back().qpc, now, us);
-                cpuRing.push_back(p);
-                while (cpuRing.size() > 1 && now - cpuRing.front().qpc > 8 * freq) cpuRing.pop_front();
-            }
-        }
-        if (!on) continue;
 
         int64_t dq = ReadI64(&h->dequeueCount);
         if (dq != lastDq) {
@@ -541,14 +416,13 @@ void Monitor::SampleLoop()
             periodStart = start;
             periodCount = 0;
             nextAt = now;
-            prevCpu.qpc = 0;
         }
         if (now < nextAt || periodCount >= kSampleMaxPerPeriod) continue;
 
-        std::vector<uint64_t> frames, words;
+        std::vector<uint64_t> frames;
         uint64_t at = 0;
         uint32_t stopUs = 0;
-        bool ok = m_sym.CaptureStack(m_hTargetThread, frames, at, stopUs, MQM_SAMPLE_MAX_FRAMES, &words);
+        bool ok = m_sym.CaptureStack(m_hTargetThread, frames, at, stopUs, MQM_SAMPLE_MAX_FRAMES);
         periodCount++;
         nextAt = QpcNow() + (uint64_t)(periodCount < kSampleFastCount ? kSampleFastMs : kSampleSlowMs) * freq / 1000;
         if (stopUs) {
@@ -563,92 +437,12 @@ void Monitor::SampleLoop()
         else if (start == cand[2]) same = ReadStable(&h->gapStartQpc) == start;
         else same = ReadI64(&h->dequeueCount) == dq;
         if (!same) continue;
-
-        StackSample s;
-        s.qpc = at;
-        s.startQpc = start;
-        s.frames = frames;
-
-        // 멈춘 방식 1: 앞 표본(처음이면 그 일의 시작)부터 지금까지 CPU를 얼마나 썼나
-        {
-            CpuPoint p;
-            p.qpc = QpcNow();
-            if (cpu.Read(m_hTargetThread, p.st)) {
-                CpuPoint from = prevCpu;
-                if (!from.qpc) {
-                    // 그 일이 시작하기 직전에 읽어 둔 값
-                    for (size_t i = cpuRing.size(); i-- > 0;) {
-                        if (cpuRing[i].qpc > start && i > 0) continue;
-                        from = cpuRing[i];
-                        break;
-                    }
-                }
-                uint32_t us = 0;
-                if (from.qpc && p.qpc > from.qpc && cpu.DeltaUs(from.st, p.st, us)) {
-                    uint64_t span = (p.qpc - from.qpc) * 1000000ull / freq;
-                    s.spanUs = span > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)span;
-                    s.cpuUs = us > s.spanUs ? s.spanUs : us;
-                }
-                prevCpu = p;
-            }
-        }
-        // 멈춘 방식 2: 기다리고 있다면 무엇을, 그것을 누가 쥐고 있나
-        {
-            bool cycle = false;
-            if (wctOk && wct.Get(m_tid, m_pid, s.chain, cycle) && cycle) s.flags |= MQM_SI_DEADLOCK;
-            if (s.chain.size() <= 1) {
-                // 기다리는 대상을 Windows가 알려 주지 않는다 (또는 기다리지 않는다). 임계 영역이면 직접 찾는다.
-                s.chain.clear();
-                AppendCsOwner(m_sym, m_pid, m_tid, frames, words, s.chain);
-            }
-            // 사슬에서 처음 나오는 "우리 프로세스의 다른 스레드"가 UI 스레드를 직접 막고 있는 스레드다. 그 스택도 채집한다.
-            std::vector<uint64_t> curFrames, curWords;
-            for (size_t i = 1; i < s.chain.size(); i++) {
-                const WaitNode& n = s.chain[i];
-                if (n.type != 8 /* WctThreadType */ || n.pid != m_pid || n.tid == m_tid || n.tid == 0) continue;
-                if (CaptureOther(m_sym, owners, n.tid, curFrames, curWords)) {
-                    s.ownerFrames = curFrames;
-                    s.ownerTid = n.tid;
-                }
-                break;
-            }
-            // 사슬이 그 스레드에서 끝났으면 한 걸음씩 더 따라간다: 그 스레드는 또 무엇을 기다리나.
-            // (임계 영역은 Windows가 이어 주지 않으므로, 임계 영역이 낀 교착은 이렇게 해야 드러난다.)
-            for (int hop = 0; hop < 3 && !(s.flags & MQM_SI_DEADLOCK) && s.chain.size() >= 3; hop++) {
-                const WaitNode last = s.chain.back();
-                if (last.type != 8 || last.pid != m_pid || last.tid == 0 || last.tid == m_tid) break;
-                if (hop > 0 || last.tid != s.ownerTid) {
-                    if (!CaptureOther(m_sym, owners, last.tid, curFrames, curWords)) break;
-                }
-                const size_t before = s.chain.size();
-                std::vector<WaitNode> sub;
-                bool subCycle = false;
-                if (wctOk && wct.Get(last.tid, m_pid, sub, subCycle) && !sub.empty()) {
-                    s.chain.back().status = sub[0].status;  // 실행 중인지 기다리는 중인지
-                    for (size_t i = 1; i < sub.size(); i++) s.chain.push_back(sub[i]);
-                    if (subCycle) s.flags |= MQM_SI_DEADLOCK;
-                }
-                if (s.chain.size() == before) AppendCsOwner(m_sym, m_pid, last.tid, curFrames, curWords, s.chain);
-                if (s.chain.size() == before) break;
-                // 이미 나온 스레드로 돌아왔으면 한 바퀴 돈 것이다.
-                for (size_t i = before; i < s.chain.size(); i++) {
-                    const WaitNode& n = s.chain[i];
-                    if (n.type != 8 || n.tid == 0) continue;
-                    for (size_t k = 0; k < before; k++)
-                        if (s.chain[k].type == 8 && s.chain[k].tid == n.tid && s.chain[k].pid == n.pid) s.flags |= MQM_SI_DEADLOCK;
-                }
-            }
-        }
-        m_an.AddSample(s);
+        m_an.AddSample(at, start, frames);
         InterlockedIncrement64(&m_sampleCount);
         // 대상이 끝난 뒤에는 주소를 변환할 수 없고, 화면에서 처음 변환하면 심볼을 읽느라 멈칫하므로 여기서 해 둔다.
         for (size_t i = 0; i < frames.size(); i++)
             if (seen.insert(frames[i]).second) m_sym.Resolve(frames[i]);
-        for (size_t i = 0; i < s.ownerFrames.size(); i++)
-            if (seen.insert(s.ownerFrames[i]).second) m_sym.Resolve(s.ownerFrames[i]);
     }
-    for (std::map<DWORD, HANDLE>::iterator it = owners.begin(); it != owners.end(); ++it)
-        if (it->second) CloseHandle(it->second);
 }
 
 void Monitor::FillLog(LogData& d, std::vector<MqmRecord>& recs)
@@ -673,7 +467,6 @@ void Monitor::FillLog(LogData& d, std::vector<MqmRecord>& recs)
         }
         uint64_t lastQpc = d.recs.back().qpc;
         m_an.GetSampleRecords(from, to, d.recs);
-        m_an.GetCpuRecords(from, to, d.recs);
         m_an.GetPostCountRecords(from, to, d.recs);
         // 호출 스택의 뒷부분은 처음 한 번만 오므로 저장 구간 밖에 있을 수 있다. 알고 있는 것을 끝에 덧붙인다.
         m_an.GetStackRecords(lastQpc, d.recs);
@@ -688,14 +481,11 @@ void Monitor::FillLog(LogData& d, std::vector<MqmRecord>& recs)
             if (r.dur) addrs.insert(r.dur);
             if (r.c1) addrs.insert(r.c1);
             if (r.c2) addrs.insert(r.c2);
-        } else if (r.type == MQM_REC_STACK || r.type == MQM_REC_SAMPLE || r.type == MQM_REC_OWNERSTACK) {
+        } else if (r.type == MQM_REC_STACK || r.type == MQM_REC_SAMPLE) {
             uint64_t f[MQM_STACK_PER_REC];
             MqmStackGet(&r, f);
             for (int k = 0; k < MQM_STACK_PER_REC; k++)
                 if (f[k]) addrs.insert(f[k]);
-            continue;
-        } else if (r.type == MQM_REC_SAMPLEINFO || r.type == MQM_REC_WAITNODE || r.type == MQM_REC_CPU ||
-                   r.type == MQM_REC_POSTCNT) {
             continue;
         }
         if (r.type != MQM_REC_PROBE && r.type != MQM_REC_GAP && r.message >= 0x0400 && r.message != MQM_POSTCNT_OTHER)
@@ -719,11 +509,6 @@ bool Monitor::SaveAll(const std::wstring& path, std::wstring& err)
     if (recs.empty()) {
         err = L"저장할 기록이 없습니다.";
         return false;
-    }
-    // 관찰하는 도중에 저장한다면 지금 멈춰 있는 처리도 파일에 담는다 (화면의 집계는 건드리지 않는다).
-    if (m_running && !m_offline && !m_paused && !m_targetExited && !m_unfinishedDone) {
-        MqmRecord r;
-        if (UnfinishedRecord(QpcNow(), r)) recs.push_back(r);
     }
     LogData d;
     FillLog(d, recs);

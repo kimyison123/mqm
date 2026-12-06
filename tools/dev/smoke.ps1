@@ -95,61 +95,6 @@ foreach ($bits in 64, 32) {
     }
 }
 
-# 멈춘 방식 판정. testtarget block은 UI 스레드를 임계 영역, 뮤텍스, 다른 스레드로 SendMessage, 이벤트, Sleep,
-# CPU 계산으로 4초씩 차례로 붙잡는다. CPU를 썼는지 기다렸는지, 기다렸다면 무엇을 누가 쥐고 있었는지 나와야 한다.
-foreach ($bits in 64, 32) {
-    $exe = "$Bin\testtarget$bits.exe"
-    if (-not (Test-Path $exe)) { continue }
-    Write-Host "===== ${bits}비트 / 멈춘 방식 (CPU 사용 / 대기, 기다린 대상) ====="
-    $target = Start-Process -FilePath $exe -ArgumentList "block", "40" -PassThru
-    Start-Sleep -Seconds 2
-    $out = & "$Bin\mqmcli$bits.exe" attach $target.Id --sec 27 --nocapture 2>&1 | Out-String
-    $code = $LASTEXITCODE
-    if (-not $target.HasExited) { Stop-Process -Id $target.Id -Force }
-    $m = [regex]::Match($out, '(?s)== 밀린 구간.*\z')
-    Write-Host $(if ($m.Success) { $m.Value } else { $out })
-    if ($code -ne 0) { Write-Host "실패: mqmcli 종료 코드 $code"; $failed = $true; continue }
-    $checks = [ordered]@{
-        "CPU를 쓰며 멈춘 곳"                 = 'CPU 사용 중 \(\d+%\)'
-        "기다리며 멈춘 곳"                   = '대기 중 \(CPU \d+%\)'
-        "Sleep"                              = '대기 중 \(CPU \d+%\) · Sleep'
-        "뮤텍스와 그것을 쥔 스레드"          = '뮤텍스 → 스레드 \d+'
-        "SendMessage와 받는 스레드"          = 'SendMessage 응답 → 스레드 \d+'
-        "임계 영역과 그것을 쥔 스레드"       = '임계 영역 → 스레드 \d+'
-        "막고 있던 스레드가 하던 일 (임계 영역)" = 'WorkerHoldsCriticalSection'
-        "막고 있던 스레드의 호출 스택"       = '막고 있던 스레드 \d+'
-        "막고 있던 스레드가 하던 일 (뮤텍스)" = 'WorkerHoldsMutex'
-    }
-    foreach ($name in $checks.Keys) {
-        if ($out -notmatch $checks[$name]) { Write-Host "실패: $name - 출력에 없음 ($($checks[$name]))"; $failed = $true }
-    }
-}
-
-# 영영 끝나지 않는 처리. testtarget deadlock은 3초 뒤 UI 스레드와 워커가 임계 영역 둘을 엇갈려 쥔다.
-# 처리가 끝나지 않아 대상이 레코드를 보내지 못해도 문제 구간으로 잡혀야 한다.
-foreach ($bits in 64, 32) {
-    $exe = "$Bin\testtarget$bits.exe"
-    if (-not (Test-Path $exe)) { continue }
-    Write-Host "===== ${bits}비트 / 끝나지 않는 처리 (교착) ====="
-    $target = Start-Process -FilePath $exe -ArgumentList "deadlock", "30" -PassThru
-    Start-Sleep -Seconds 2
-    $file = Join-Path $env:TEMP "mqm_deadlock_$bits.mqmlog"
-    $out = & "$Bin\mqmcli$bits.exe" attach $target.Id --sec 9 --nocapture --save $file 2>&1 | Out-String
-    $code = $LASTEXITCODE
-    if (-not $target.HasExited) { Stop-Process -Id $target.Id -Force }
-    $m = [regex]::Match($out, '(?s)== 밀린 구간.*\z')
-    Write-Host $(if ($m.Success) { $m.Value } else { $out })
-    if ($code -ne 0) { Write-Host "실패: mqmcli 종료 코드 $code"; $failed = $true; continue }
-    if (-not $out.Contains("끝나지 않음")) { Write-Host "실패: 끝나지 않은 처리가 문제 구간으로 잡히지 않음"; $failed = $true }
-    if ($out -notmatch '대기 중 \(CPU \d+%\)') { Write-Host "실패: 멈춘 방식(대기 중)이 나오지 않음"; $failed = $true }
-    if (-not $out.Contains("교착 상태")) { Write-Host "실패: 교착 상태로 판정하지 못함"; $failed = $true }
-    if ($out -notmatch '임계 영역 → 스레드 \d+ → 임계 영역 → 스레드 \d+ \(기다리는 스레드 자신\)') { Write-Host "실패: 교착의 사슬이 나오지 않음"; $failed = $true }
-    # 저장한 기록을 다시 읽어도 같아야 한다.
-    $again = & "$Bin\mqmcli$bits.exe" load $file 2>&1 | Out-String
-    if (-not $again.Contains("끝나지 않음")) { Write-Host "실패: 저장한 기록에 끝나지 않은 처리가 없음"; $failed = $true }
-    if (-not $again.Contains("교착 상태")) { Write-Host "실패: 저장한 기록에 교착 상태가 없음"; $failed = $true }
-}
-
 # 큐 내용 추정값을 실제 값과 견준다. testtarget jam은 처리보다 빨리 post해 큐가 한도까지 밀리고,
 # 실제로 밀린 수(보낸 수 - 처리한 수)를 0.2초마다 파일에 적는다. 송신자 추적 없이 맞아야 한다.
 function ToSec($text) { $p = $text.Split(':'); return [int]$p[0] * 3600 + [int]$p[1] * 60 + [double]$p[2] }

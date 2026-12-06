@@ -196,41 +196,4 @@ Save-Screen "6-slow-incident-screen"
 Start-Sleep -Milliseconds 500
 
 foreach ($p in $mqm, $demo) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
-
-# 세 번째: 멈춘 방식. 데모의 ③을 "뮤텍스 - 다른 스레드가 쥐고 있음"으로 실행한다.
-# 문제 구간 탭의 '멈춘 방식' 열, 지연 지점 탭, 호출 스택 창(표본과 그때 막고 있던 스레드)을 캡처한다.
-Start-Sleep -Seconds 1
-$demo = Start-Process -FilePath "$Bin\mqmdemo64.exe" -ArgumentList "mutex" -PassThru
-$ctrlWnd = Wait-Window $demo
-$targetWnd = [IntPtr]::Zero
-for ($i = 0; $i -lt 50 -and $targetWnd -eq [IntPtr]::Zero; $i++) {
-    $targetWnd = [Win]::FindWindow("MqmDemoTarget", [NullString]::Value)
-    Start-Sleep -Milliseconds 100
-}
-if ($targetWnd -eq [IntPtr]::Zero) { throw "데모의 대상 창을 찾지 못함 (mutex)" }
-$tid = [Win]::GetWindowThreadProcessId($targetWnd, [ref]$pidOut)
-$mqm = Start-Process -FilePath "$Bin\mqm64.exe" -ArgumentList "/attach", $demo.Id, $tid, "/tab", "0", "/graph", "0" -PassThru
-$mqmWnd = Wait-Window $mqm
-if ($screenW - $ctrlW -ge 800) { [Win]::MoveWindow($mqmWnd, $ctrlW, 0, $screenW - $ctrlW, $screenH - 60, $true) | Out-Null }
-Start-Sleep -Seconds 7
-Save-Window $ctrlWnd "7-wait-demo"
-Save-Window $mqmWnd "7-wait-incident-mqm"
-$tab = [Win]::GetDlgItem($mqmWnd, 2003)
-[Win]::SendMessage($tab, 0x1330, [IntPtr]5, [IntPtr]::Zero) | Out-Null
-Start-Sleep -Seconds 2
-Save-Window $mqmWnd "7-wait-hot-mqm"
-$list = [Win]::GetDlgItem($mqmWnd, 2008)
-[Win]::PostMessage($list, 0x0203, [IntPtr]1, $pos) | Out-Null            # WM_LBUTTONDBLCLK
-[Win]::PostMessage($list, 0x0202, [IntPtr]::Zero, $pos) | Out-Null       # WM_LBUTTONUP
-Start-Sleep -Seconds 3
-$srcWnd = [Win]::FindWindow("MqmSourceWnd", [NullString]::Value)
-if ($srcWnd -ne [IntPtr]::Zero) {
-    Save-Window $srcWnd "7-wait-stack-window"
-    # '다음'을 누르면 같은 순간에 뮤텍스를 쥐고 있던 스레드의 호출 스택이 나온다.
-    [Win]::SendMessage($srcWnd, 0x0111, [IntPtr]2106, [IntPtr]::Zero) | Out-Null
-    Start-Sleep -Seconds 2
-    Save-Window $srcWnd "7-wait-owner-window"
-} else { Write-Host "호출 스택 창을 찾지 못함 (mutex)" }
-
-foreach ($p in $mqm, $demo) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
 Get-ChildItem $Out | Select-Object Name, Length

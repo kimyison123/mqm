@@ -35,7 +35,7 @@ void ClearBucket(Bucket& b)
 
 Analyzer::Analyzer()
     : m_freq(1), m_baseQpc(0), m_baseWall(0), m_thrWaitMs(200), m_thrDurMs(50), m_thrDurTicks(0),
-      m_sampleSeq(0), m_sampleClearSeq(0), m_unfinishedEnd(0), m_pendTotal(0), m_cntStartQpc(0), m_cntNative(false), m_histCap(0), m_histHead(0), m_histCount(0), m_bucketFirst(0), m_bucketLast(0), m_bucketAny(false),
+      m_sampleSeq(0), m_sampleClearSeq(0), m_pendTotal(0), m_cntStartQpc(0), m_cntNative(false), m_histCap(0), m_histHead(0), m_histCount(0), m_bucketFirst(0), m_bucketLast(0), m_bucketAny(false),
       m_winFirst(0), m_winLast(0), m_winAny(false), m_trigPending(false), m_trigQpc(0)
 {
     memset(&m_tot, 0, sizeof(m_tot));
@@ -63,7 +63,6 @@ void Analyzer::Reset(int64_t qpcFreq, uint64_t baseQpc, uint64_t baseWallFt, siz
     m_cntNative = false;
     m_stacks.clear();
     m_samples.clear();
-    m_unfinishedEnd = 0;
     m_sampleSeq = 0;
     m_sampleClearSeq = 0;
     m_pendTotal = 0;
@@ -235,50 +234,6 @@ bool Analyzer::IsOver(const MqmRecord& r) const
 
 void Analyzer::AddOne(const MqmRecord& r)
 {
-    // 기록 파일에서 읽은 덧붙임: 바로 앞에 나온 표본에 붙인다.
-    if (r.type == MQM_REC_SAMPLEINFO || r.type == MQM_REC_WAITNODE || r.type == MQM_REC_OWNERSTACK) {
-        if (m_samples.empty() || m_samples.back().qpc != r.qpc) return;
-        StackSample& s = m_samples.back();
-        if (r.type == MQM_REC_SAMPLEINFO) {
-            s.spanUs = (uint32_t)r.wParam;
-            s.cpuUs = (uint32_t)r.lParam;
-            s.flags = r.flags;
-        } else if (r.type == MQM_REC_WAITNODE) {
-            if (r.depth != s.chain.size()) return;
-            WaitNode n;
-            n.type = (uint8_t)(r.message & 0xFF);
-            n.status = (uint8_t)((r.message >> 8) & 0xFF);
-            n.pid = r.hwnd;
-            n.tid = r.tid;
-            wchar_t name[MQM_WAITNODE_NAME + 1];
-            memcpy(name, MqmPayloadC(&r), MQM_WAITNODE_NAME * sizeof(wchar_t));
-            name[MQM_WAITNODE_NAME] = 0;
-            n.name = name;
-            s.chain.push_back(n);
-        } else {
-            if ((size_t)r.depth * MQM_STACK_PER_REC != s.ownerFrames.size()) return;
-            s.ownerTid = (uint32_t)r.dur;
-            uint32_t total = r.flags > MQM_SAMPLE_MAX_FRAMES ? MQM_SAMPLE_MAX_FRAMES : r.flags;
-            uint64_t f[MQM_STACK_PER_REC];
-            MqmStackGet(&r, f);
-            for (int k = 0; k < MQM_STACK_PER_REC && s.ownerFrames.size() < total; k++) s.ownerFrames.push_back(f[k]);
-        }
-        return;
-    }
-    if (r.type == MQM_REC_CPU) {
-        uint32_t us[MQM_CPU_PER_REC];
-        memcpy(us, MqmPayloadC(&r), sizeof(us));
-        if (r.qpc < m_baseQpc) return;
-        uint64_t idx = BucketIndex(r.qpc + (uint64_t)m_freq / 100);  // 칸의 시작에서 조금 안쪽 (반올림 오차를 피한다)
-        for (int k = 0; k < MQM_CPU_PER_REC; k++) {
-            if (!(r.flags & (1u << k))) continue;
-            Bucket* b = BucketAt(idx + (uint64_t)k);
-            if (!b) continue;
-            b->cpuUs = us[k];
-            b->cpuSpanUs = kBucketMs * 1000;
-        }
-        return;
-    }
     if (r.type == MQM_REC_SAMPLE) {
         // 기록 파일에서 읽은 스택 표본. 조각을 모아 하나로 되돌린다. 히스토리와 통계에는 넣지 않는다.
         if (r.depth == 0) {
@@ -346,15 +301,6 @@ void Analyzer::AddOne(const MqmRecord& r)
         if (over) st.over++;
 
         uint64_t endQpc = r.qpc + r.dur;
-        if (r.flags & MQM_F_UNFINISHED) {
-            // 끝나지 않은 일: 그동안 큐에 들어온 것은 그만큼 기다린 셈이다. 밀린 구간으로 잡히게 적어 둔다.
-            m_unfinishedEnd = endQpc;
-            if (endQpc > m_tot.lastQpc) m_tot.lastQpc = endQpc;  // 관찰한 구간은 이 일이 이어진 데까지다
-            Bucket* b = BucketAt(BucketIndex(endQpc));
-            const double ms = TicksToMs(r.dur);
-            const uint32_t waitMs = ms >= 4000000000.0 ? 4000000000u : (uint32_t)ms;
-            if (b && waitMs > b->maxWaitMs) b->maxWaitMs = waitMs;
-        }
         const uint64_t wkey = WinKey(r.type, r.message);
         uint64_t durUs64 = (uint64_t)((double)r.dur * 1000000.0 / (double)m_freq);
         const uint32_t durUs = durUs64 > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)durUs64;
@@ -728,60 +674,6 @@ void Analyzer::AddSample(uint64_t qpc, uint64_t startQpc, const std::vector<uint
     PushSample(s);
 }
 
-void Analyzer::AddSample(const StackSample& s)
-{
-    if (s.frames.empty()) return;
-    AutoLock lk(m_lock);
-    PushSample(s);
-}
-
-void Analyzer::AddCpu(uint64_t qpc0, uint64_t qpc1, uint32_t cpuUs)
-{
-    if (qpc1 <= qpc0 || qpc1 < m_baseQpc) return;
-    AutoLock lk(m_lock);
-    // 간격이 칸(100ms)보다 훨씬 짧으므로 끝 시각의 칸에 통째로 넣는다.
-    Bucket* b = BucketAt(BucketIndex(qpc1));
-    if (!b) return;
-    uint64_t spanUs = (qpc1 - qpc0) * 1000000ull / (uint64_t)m_freq;
-    if (cpuUs > spanUs) cpuUs = (uint32_t)spanUs;
-    b->cpuUs += cpuUs;
-    b->cpuSpanUs += (uint32_t)spanUs;
-}
-
-void Analyzer::GetCpuRecords(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MqmRecord>& out)
-{
-    AutoLock lk(m_lock);
-    if (!m_bucketAny || qpcTo < m_baseQpc) return;
-    if (qpcFrom < m_baseQpc) qpcFrom = m_baseQpc;
-    uint64_t b0 = BucketIndex(qpcFrom), b1 = BucketIndex(qpcTo);
-    if (b0 < m_bucketFirst) b0 = m_bucketFirst;
-    if (b1 > m_bucketLast) b1 = m_bucketLast;
-    b0 -= b0 % MQM_CPU_PER_REC;
-    for (uint64_t base = b0; base <= b1; base += MQM_CPU_PER_REC) {
-        uint32_t us[MQM_CPU_PER_REC];
-        uint32_t mask = 0;
-        for (int k = 0; k < MQM_CPU_PER_REC; k++) {
-            us[k] = 0;
-            uint64_t idx = base + (uint64_t)k;
-            if (idx < m_bucketFirst || idx > m_bucketLast) continue;
-            const Bucket& b = m_buckets[idx % kBucketCap];
-            if (b.cpuSpanUs < kBucketMs * 500) continue;  // 절반도 재지 못한 칸은 뺀다
-            // 잰 시간이 칸과 조금 어긋나므로 칸 길이에 맞춰 환산한다.
-            uint64_t v = (uint64_t)b.cpuUs * (kBucketMs * 1000) / b.cpuSpanUs;
-            us[k] = v > kBucketMs * 1000 ? kBucketMs * 1000 : (uint32_t)v;
-            mask |= 1u << k;
-        }
-        if (!mask) continue;
-        MqmRecord r;
-        memset(&r, 0, sizeof(r));
-        r.type = MQM_REC_CPU;
-        r.qpc = BucketQpc(base);
-        r.flags = mask;
-        memcpy(MqmPayload(&r), us, sizeof(us));
-        out.push_back(r);
-    }
-}
-
 uint64_t Analyzer::SampleSeq()
 {
     AutoLock lk(m_lock);
@@ -810,22 +702,6 @@ void Analyzer::GetSamplesIn(uint64_t qpcFrom, uint64_t qpcTo, std::vector<StackS
     out.clear();
     for (size_t i = SampleLower(qpcFrom); i < m_samples.size() && m_samples[i].qpc <= qpcTo; i++)
         out.push_back(m_samples[i]);
-}
-
-bool Analyzer::UnfinishedBucket(uint64_t& bucket)
-{
-    AutoLock lk(m_lock);
-    if (!m_unfinishedEnd) return false;
-    bucket = BucketIndex(m_unfinishedEnd);
-    return true;
-}
-
-bool Analyzer::GetLastSample(StackSample& out)
-{
-    AutoLock lk(m_lock);
-    if (m_samples.empty()) return false;
-    out = m_samples.back();
-    return true;
 }
 
 size_t Analyzer::CountSamplesIn(uint64_t qpcFrom, uint64_t qpcTo)
@@ -861,48 +737,6 @@ void Analyzer::GetSampleRecords(uint64_t qpcFrom, uint64_t qpcTo, std::vector<Mq
             r.dur = s.startQpc;
             r.depth = (uint16_t)(base / MQM_STACK_PER_REC);
             r.flags = (uint32_t)total;
-            MqmStackPut(&r, f);
-            out.push_back(r);
-        }
-        // 덧붙임: 멈춘 방식, 대기 사슬, 막고 있던 스레드의 스택
-        if (s.spanUs || s.flags) {
-            MqmRecord r;
-            memset(&r, 0, sizeof(r));
-            r.type = MQM_REC_SAMPLEINFO;
-            r.qpc = s.qpc;
-            r.wParam = s.spanUs;
-            r.lParam = s.cpuUs;
-            r.flags = s.flags;
-            out.push_back(r);
-        }
-        for (size_t k = 0; k < s.chain.size() && k < 16; k++) {
-            const WaitNode& n = s.chain[k];
-            MqmRecord r;
-            memset(&r, 0, sizeof(r));
-            r.type = MQM_REC_WAITNODE;
-            r.qpc = s.qpc;
-            r.depth = (uint16_t)k;
-            r.hwnd = n.pid;
-            r.tid = n.tid;
-            r.message = (uint32_t)n.type | ((uint32_t)n.status << 8);
-            wchar_t name[MQM_WAITNODE_NAME];
-            memset(name, 0, sizeof(name));
-            for (size_t c = 0; c < MQM_WAITNODE_NAME && c < n.name.size(); c++) name[c] = n.name[c];
-            memcpy(MqmPayload(&r), name, sizeof(name));
-            out.push_back(r);
-        }
-        size_t ototal = s.ownerFrames.size();
-        if (ototal > MQM_SAMPLE_MAX_FRAMES) ototal = MQM_SAMPLE_MAX_FRAMES;
-        for (size_t base = 0; base < ototal; base += MQM_STACK_PER_REC) {
-            uint64_t f[MQM_STACK_PER_REC];
-            for (size_t k = 0; k < MQM_STACK_PER_REC; k++) f[k] = base + k < ototal ? s.ownerFrames[base + k] : 0;
-            MqmRecord r;
-            memset(&r, 0, sizeof(r));
-            r.type = MQM_REC_OWNERSTACK;
-            r.qpc = s.qpc;
-            r.dur = s.ownerTid;
-            r.depth = (uint16_t)(base / MQM_STACK_PER_REC);
-            r.flags = (uint32_t)ototal;
             MqmStackPut(&r, f);
             out.push_back(r);
         }

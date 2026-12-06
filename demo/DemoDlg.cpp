@@ -42,8 +42,6 @@ BOOL CDemoDlg::OnInitDialog()
     SetDlgItemInt(IDC_BURST_COUNT, 15000, FALSE);
     SetDlgItemInt(IDC_SLOW_MS, 300, FALSE);
     SetDlgItemInt(IDC_SLOW_PERIOD, 500, FALSE);
-    for (int i = 0; i < SLOW_HOW_COUNT; i++) SendDlgItemMessage(IDC_SLOW_HOW, CB_ADDSTRING, 0, (LPARAM)DemoSlowHowName(i));
-    SendDlgItemMessage(IDC_SLOW_HOW, CB_SETCURSEL, SLOW_SLEEP, 0);
     SetDlgItemInt(IDC_SENT_MS, 100, FALSE);
     SetDlgItemInt(IDC_SENT_PERIOD, 150, FALSE);
     SetDlgItemInt(IDC_IDLE_MS, 150, FALSE);
@@ -135,10 +133,6 @@ void CDemoDlg::ReadParams()
 
     InterlockedExchange(&g_demo.slowMs, ReadInt(IDC_SLOW_MS, 1, 10000));
     InterlockedExchange(&g_demo.slowPeriodMs, ReadInt(IDC_SLOW_PERIOD, 10, 60000));
-    {
-        LRESULT how = SendDlgItemMessage(IDC_SLOW_HOW, CB_GETCURSEL, 0, 0);
-        InterlockedExchange(&g_demo.slowHow, (how >= 0 && how < SLOW_HOW_COUNT) ? (LONG)how : SLOW_SLEEP);
-    }
     InterlockedExchange(&g_demo.sentMs, ReadInt(IDC_SENT_MS, 1, 5000));
     InterlockedExchange(&g_demo.sentPeriodMs, ReadInt(IDC_SENT_PERIOD, 1, 60000));
     InterlockedExchange(&g_demo.idleMs, ReadInt(IDC_IDLE_MS, 1, 5000));
@@ -192,8 +186,6 @@ void CDemoDlg::Toggle(Scenario sc)
         text.Format(L"%s 시작 - %d ms마다 한 건, 처리에 %d ms", DemoScenarioName(sc), (int)g_demo.slowPeriodMs,
                     (int)g_demo.slowMs);
         Log(text);
-        text.Format(L"멈추는 방식: %s", DemoSlowHowName((int)g_demo.slowHow));
-        Log(text, true);
         break;
     case SC_SENT:
         text.Format(L"%s 시작 - %d ms마다 SendMessage, 처리에 %d ms", DemoScenarioName(sc),
@@ -285,16 +277,6 @@ void CDemoDlg::RunScenario(LPCWSTR name)
     if (mix || !_wcsicmp(name, L"sent")) { CheckDlgButton(IDC_SENT_RUN, BST_CHECKED); Toggle(SC_SENT); }
     if (!_wcsicmp(name, L"idle")) { CheckDlgButton(IDC_IDLE_RUN, BST_CHECKED); Toggle(SC_IDLE); }
     if (!_wcsicmp(name, L"self")) { CheckDlgButton(IDC_SELF_RUN, BST_CHECKED); Toggle(SC_SELF); }
-    // ③을 멈추는 방식을 골라서 실행
-    static const struct { LPCWSTR name; int how; } kHow[] = {
-        { L"cpu", SLOW_CPU }, { L"lock", SLOW_CS }, { L"mutex", SLOW_MUTEX }, { L"event", SLOW_EVENT }, { L"sendwait", SLOW_SEND },
-    };
-    for (size_t i = 0; i < sizeof(kHow) / sizeof(kHow[0]); i++) {
-        if (_wcsicmp(name, kHow[i].name)) continue;
-        SendDlgItemMessage(IDC_SLOW_HOW, CB_SETCURSEL, (WPARAM)kHow[i].how, 0);
-        CheckDlgButton(IDC_SLOW_RUN, BST_CHECKED);
-        Toggle(SC_SLOW);
-    }
 }
 
 // ---------------------------------------------------------------------------------------------

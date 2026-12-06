@@ -27,4 +27,3 @@
 #define IDC_EVENTS              1022
 #define IDC_PIDINFO             1023
 #define IDC_DASH                1024
-#define IDC_SLOW_HOW            1025
