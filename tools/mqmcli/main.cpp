@@ -5,7 +5,7 @@
 //                              [--thr-wait ms] [--thr-dur ms] [--save 파일] [--nocapture] [--graph 접두어]
 //   mqmcli load <파일> [--graph 접두어]
 //
-// --graph: 끝날 때 그래프를 보기 방식마다 그림 파일(접두어-N-이름.bmp)로 저장한다. 앱과 같은 코드로 그린다.
+// --graph: 끝날 때 그래프를 그림 파일(접두어.bmp, 접두어-tip.bmp)로 저장한다. 앱과 같은 코드로 그린다.
 #include <windows.h>
 #include <stdio.h>
 #include <shellapi.h>
@@ -15,7 +15,6 @@
 #include "../../core/msgnames.h"
 #include "../../core/format.h"
 #include "../../core/hotspots.h"
-#include "../../core/diagnose.h"
 #include "../../core/graphview.h"
 
 using namespace mqm;
@@ -104,30 +103,7 @@ static void PrintHotSpots(Monitor& mon)
     }
 }
 
-// 큐가 밀린 구간과 자동으로 판정한 원인
-static void PrintIncidents(Monitor& mon)
-{
-    Analyzer& an = mon.Data();
-    std::vector<Bucket> series;
-    uint64_t first = 0;
-    an.GetSeries(36000, series, first);
-    uint32_t thrWait = 200;
-    double thrDur = 50.0;
-    an.GetThresholds(thrWait, thrDur);
-    std::vector<Incident> inc;
-    FindIncidents(series, first, thrWait, thrDur, NULL, inc);
-    Out(Fmt(L"\n== 밀린 구간 (대기 %u ms 이상, 원인 자동 판정) %u곳 ==\n", thrWait, (unsigned)inc.size()));
-    for (size_t i = 0; i < inc.size(); i++) {
-        const Incident& in = inc[i];
-        Out(Fmt(L"[%ls] %ls부터 %.1f초, 최대 대기 %u ms: %ls\n", CauseName(in.cause), an.WallTime(an.BucketQpc(in.b0)).c_str(),
-                (double)(in.b1 - in.b0) * kBucketMs / 1000.0, in.maxWaitMs, DescribeIncident(an, in).c_str()));
-        Out(Fmt(L"    스레드 시간: 짧은 처리 %.0f%%, 느린 처리 %.0f%%, 펌프 안 %.0f%%, 펌프 밖 %.0f%%   호출 스택 표본 %u개\n",
-                in.shortPct, in.slowPct, in.sentPct, in.gapPct,
-                (unsigned)an.CountSamplesIn(an.BucketQpc(in.b0), an.BucketQpc(in.b1))));
-    }
-}
-
-// 그래프를 그림 파일로 저장한다 (보기 방식마다 하나, 마우스를 올린 모습도 하나씩).
+// 그래프를 그림 파일로 저장한다 (접두어.bmp, 마우스를 올린 모습은 접두어-tip.bmp).
 static void SaveGraphs(Monitor& mon, const std::wstring& prefix, int w, int h)
 {
     BITMAPINFO bi;
@@ -150,53 +126,34 @@ static void SaveGraphs(Monitor& mon, const std::wstring& prefix, int w, int h)
     wchar_t face[LF_FACESIZE] = L"Malgun Gothic";
     GetEnvironmentVariableW(L"MQM_GRAPH_FONT", face, LF_FACESIZE);
     HFONT font = CreateFontW(-12, 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face);
-    const wchar_t* names[GV_COUNT] = {L"cause", L"flow", L"timeline", L"bymsg"};
     RECT rc = {0, 0, w, h};
-    for (int mode = 0; mode < GV_COUNT; mode++) {
-        for (int tip = 0; tip < 2; tip++) {
-            GraphView gv;
-            gv.SetMode(mode);
-            gv.SetRangeSec(0);
-            gv.Update(mon.Data(), NULL);
-            if (tip) {
-                gv.Draw(dc, rc, font, 96);  // 배치가 정해져야 마우스 위치를 해석할 수 있다
-                if (mode == GV_TIMELINE) {
-                    // 전체 구간 띠의 가운데쯤을 눌러 그곳을 확대하고, 처음 만나는 블록에 마우스를 올린다.
-                    gv.Click(w * 55 / 100, 30);
-                    gv.Update(mon.Data(), NULL);
-                    gv.Draw(dc, rc, font, 96);
-                    bool found = false;
-                    for (int y = h * 12 / 100; y < h * 75 / 100 && !found; y += 8) {
-                        for (int x = 60; x < w - 20 && !found; x += 3) {
-                            if (gv.Click(x, y).kind != GraphHit::SPAN) continue;
-                            gv.SetHover(x, y);
-                            found = true;
-                        }
-                    }
-                } else {
-                    gv.SetHover(w * 55 / 100, h * 60 / 100);
-                }
-            }
-            gv.Draw(dc, rc, font, 96);
-            GdiFlush();
-            std::wstring path = Fmt(L"%ls-%d-%ls%ls.bmp", prefix.c_str(), mode + 1, names[mode], tip ? L"-tip" : L"");
-            HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-            if (f == INVALID_HANDLE_VALUE) {
-                Out(L"그래프 저장 실패: " + path + L"\n");
-                continue;
-            }
-            BITMAPFILEHEADER fh;
-            ZeroMemory(&fh, sizeof(fh));
-            fh.bfType = 0x4D42;
-            fh.bfOffBits = sizeof(fh) + sizeof(bi.bmiHeader);
-            fh.bfSize = fh.bfOffBits + (DWORD)w * (DWORD)h * 4;
-            DWORD wr = 0;
-            WriteFile(f, &fh, sizeof(fh), &wr, NULL);
-            WriteFile(f, &bi.bmiHeader, sizeof(bi.bmiHeader), &wr, NULL);
-            WriteFile(f, bits, (DWORD)w * (DWORD)h * 4, &wr, NULL);
-            CloseHandle(f);
-            Out(L"그래프 저장: " + path + L"\n");
+    for (int tip = 0; tip < 2; tip++) {
+        GraphView gv;
+        gv.SetRangeSec(0);
+        gv.Update(mon.Data());
+        if (tip) {
+            gv.Draw(dc, rc, font, 96);  // 배치가 정해져야 마우스 위치를 해석할 수 있다
+            gv.SetHover(w * 55 / 100, h * 60 / 100);
         }
+        gv.Draw(dc, rc, font, 96);
+        GdiFlush();
+        std::wstring path = prefix + (tip ? L"-tip.bmp" : L".bmp");
+        HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (f == INVALID_HANDLE_VALUE) {
+            Out(L"그래프 저장 실패: " + path + L"\n");
+            continue;
+        }
+        BITMAPFILEHEADER fh;
+        ZeroMemory(&fh, sizeof(fh));
+        fh.bfType = 0x4D42;
+        fh.bfOffBits = sizeof(fh) + sizeof(bi.bmiHeader);
+        fh.bfSize = fh.bfOffBits + (DWORD)w * (DWORD)h * 4;
+        DWORD wr = 0;
+        WriteFile(f, &fh, sizeof(fh), &wr, NULL);
+        WriteFile(f, &bi.bmiHeader, sizeof(bi.bmiHeader), &wr, NULL);
+        WriteFile(f, bits, (DWORD)w * (DWORD)h * 4, &wr, NULL);
+        CloseHandle(f);
+        Out(L"그래프 저장: " + path + L"\n");
     }
     SelectObject(dc, oldBmp);
     DeleteObject(font);
@@ -279,7 +236,6 @@ static void PrintSummary(Monitor& mon)
             }
         }
     }
-    PrintIncidents(mon);
     PrintHotSpots(mon);
 }
 

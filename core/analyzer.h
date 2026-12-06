@@ -45,17 +45,6 @@ struct Bucket {
     int32_t  depth;      // 이 구간의 큐 깊이 (-1 = 표본 없음)
 };
 
-// 1ms 넘게 걸린 일 하나 (스레드 시간표용)
-struct WorkSpan {
-    uint64_t qpc;      // 시작 시각
-    uint64_t dur;      // QPC 틱
-    uint32_t message;  // GAP은 MQM_GAP_OUTSIDE / MQM_GAP_INPUMP
-    uint16_t type;     // MQM_REC_MSG / MQM_REC_SENT / MQM_REC_GAP
-    uint16_t depth;    // 0 = 펌프가 직접 돌린 것, 1 이상 = 다른 처리 도중에 중첩된 것
-    uint32_t flags;
-    uint32_t waitMs;
-};
-
 // 1초 창 하나에서 메시지 하나가 차지한 몫. key = (종류 << 32) | 메시지 ID
 struct WinEntry {
     uint64_t key;
@@ -174,16 +163,9 @@ public:
     void GetSampleRecords(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MqmRecord>& out);
     // 마지막 n칸. firstIndex는 out[0]의 칸 번호 (시각 = firstIndex * 100ms)
     void GetSeries(size_t n, std::vector<Bucket>& out, uint64_t& firstIndex);
-    // 가장 최근에 꺼낸 (큐를 거친) 메시지를 보낸 시각. 그 뒤에 들어온 것은 아직 큐에 있다.
-    // counting = 큐에 들어온 수를 세고 있다 (그 시각 뒤의 큐 깊이를 추정할 수 있다).
-    bool GetFrontier(uint64_t& qpc, bool& counting);
     // 마지막 n개의 1초 창. out[i]는 창 firstWin + i 에 있던 메시지별 몫 (창 번호 = 칸 번호 / kWinBuckets).
     // queued에는 아직 꺼내지 않아 기록에 없는 메시지(들어온 수로 추정)도 더해 준다.
     void GetWindows(size_t n, std::vector<std::vector<WinEntry> >& out, uint64_t& firstWin);
-    // 창 [win0, win1)을 합친 메시지별 몫 (queued는 그 사이의 최댓값)
-    void GetWindowTotals(uint64_t win0, uint64_t win1, std::vector<WinEntry>& out);
-    // [qpcFrom, qpcTo]에 걸친 일 (1ms 넘게 걸린 것만, 끝난 순서대로)
-    void GetSpans(uint64_t qpcFrom, uint64_t qpcTo, std::vector<WorkSpan>& out);
     uint64_t BucketQpc(uint64_t idx) const;  // 칸이 시작하는 시각
     // 필터에 맞는 최근 maxRows건 (시간순)
     void CopyHistory(std::vector<MqmRecord>& out, const LogFilter& f, size_t maxRows);
@@ -274,7 +256,6 @@ private:
     std::vector<Win> m_wins;  // 1초 창 (메시지별), 원형
     uint64_t m_winFirst, m_winLast;
     bool     m_winAny;
-    std::deque<WorkSpan> m_spans;  // 끝난 순서대로
 
     Totals   m_tot;
     bool     m_trigPending;

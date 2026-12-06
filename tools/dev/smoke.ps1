@@ -27,6 +27,10 @@ $cases = @(
     @{ exe = "testtarget"; scenario = "sentslow"; extra = @();             checks = @('펌프 호출 안에서 지연\)\s+([\d,]+)', $sample) },
     @{ exe = "testtarget"; scenario = "idle";     extra = @();             checks = @('펌프 밖 ([\d,]+),', $sample) },
     @{ exe = "testtarget"; scenario = "overflow"; extra = @();             checks = @('Posted ([\d,]+),', '한도 초과 ([\d,]+)건\)') },
+    # 이 도구의 본래 목적: 폭주시키면 어떤 메시지가 얼마나 처리되고, 큐에 쌓여 있고, 어디서 보냈는지가 이름으로 나와야 한다.
+    @{ exe = "mqmdemo";    scenario = "flood";    extra = @();             checks = @(
+        'Posted\s+WM_APP\+1 \(0x8001\)\s+([\d,]+)', 'WM_APP\+1 \(0x8001\)\s+마지막 시점 추정\s+([\d,]+)건',
+        'WM_APP\+1 \(0x8001\)\s+스레드 \d+\s+([\d,]+)건') },
     @{ exe = "mqmdemo";    scenario = "mix";      extra = @("--sent");     checks = @('Posted ([\d,]+),', 'Sent ([\d,]+),', 'Post 호출 ([\d,]+),') },
     @{ exe = "mqmdemo";    scenario = "slow";     extra = @();             checks = @('Posted ([\d,]+),', $sample) },
     # UI 스레드가 처리기 안에서 다시 post한다. 호출 스택이 깊어서 스택 기록을 확인하기 좋다.
@@ -74,24 +78,6 @@ foreach ($bits in 64, 32) {
                 $failed = $true
             }
         }
-    }
-}
-
-# 밀린 구간의 원인 판정. testtarget phases는 폭주, 느린 처리, Sent 끼어들기, 펌프 밖 작업을 차례로 일으킨다.
-foreach ($bits in 64, 32) {
-    $exe = "$Bin\testtarget$bits.exe"
-    if (-not (Test-Path $exe)) { continue }
-    Write-Host "===== ${bits}비트 / 밀린 구간의 원인 판정 ====="
-    $target = Start-Process -FilePath $exe -ArgumentList "phases", "45" -PassThru
-    Start-Sleep -Seconds 2
-    $out = & "$Bin\mqmcli$bits.exe" attach $target.Id --sec 36 --nocapture 2>&1 | Out-String
-    $code = $LASTEXITCODE
-    if (-not $target.HasExited) { Stop-Process -Id $target.Id -Force }
-    $m = [regex]::Match($out, '(?s)== 밀린 구간.*?(?=\r?\n\r?\n|\z)')
-    Write-Host $(if ($m.Success) { $m.Value } else { $out })
-    if ($code -ne 0) { Write-Host "실패: mqmcli 종료 코드 $code"; $failed = $true; continue }
-    foreach ($cause in "폭주", "느린 처리", "Sent 끼어들기", "펌프 밖 작업") {
-        if (-not $out.Contains("[$cause]")) { Write-Host "실패: [$cause] 구간을 찾지 못함"; $failed = $true }
     }
 }
 

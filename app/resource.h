@@ -28,7 +28,6 @@
 #define IDC_LIST_POST           2006
 #define IDC_LIST_QUEUE          2007
 #define IDC_LIST_HOT            2008
-#define IDC_LIST_INC            2009
 #define IDC_SRC_FRAMES          2101
 #define IDC_SRC_INFO            2102
 #define IDC_SRC_BROWSE          2103
@@ -63,11 +62,3 @@
 #define ID_OPT_SETTINGS         32803
 #define ID_OPT_SYSLOOPS         32804
 #define ID_OPT_SAMPLE           32805
-#define ID_VIEW_GRAPH_CAUSE     32810
-#define ID_VIEW_GRAPH_FLOW      32811
-#define ID_VIEW_GRAPH_TIMELINE  32812
-#define ID_VIEW_GRAPH_BYMSG     32813
-#define ID_VIEW_ROW_QUEUE       32815
-#define ID_VIEW_ROW_RATE        32816
-#define ID_VIEW_ROW_WAIT        32817
-#define ID_VIEW_ROW_OCC         32818

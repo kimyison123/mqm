@@ -8,7 +8,6 @@ namespace {
 const size_t kBucketCap = 36000;  // 100ms x 36000 = 1시간
 enum { F_BUSY = 0, F_SENT = 1, F_GAP = 2, F_SLOW = 3 };
 const size_t kWinCap = kBucketCap / kWinBuckets;
-const size_t kSpanCap = 500000;         // 메모리에 유지할 1ms 이상 걸린 일의 수
 const uint32_t kTimeSlackMs = 16;       // MSG.time의 단위
 const size_t kDqTimesCap = 100000;      // 큐 한도(10,000)보다 넉넉하게
 const size_t kPostCntCap = 300000;      // 메모리에 유지할 post 수 기록
@@ -79,7 +78,6 @@ void Analyzer::Reset(int64_t qpcFreq, uint64_t baseQpc, uint64_t baseWallFt, siz
     m_winFirst = 0;
     m_winLast = 0;
     m_winAny = false;
-    m_spans.clear();
     memset(&m_tot, 0, sizeof(m_tot));
     m_tot.lastDepth = -1;
     m_tot.maxDepth = -1;
@@ -362,19 +360,6 @@ void Analyzer::AddOne(const MqmRecord& r)
                 if (durUs > wi.maxUs) wi.maxUs = durUs;
             }
             if (!(r.type == MQM_REC_SENT && (r.flags & MQM_F_INHANDLER))) AddWinSpan(wkey, r.qpc, r.dur);
-        }
-        // 스레드 시간표에 그릴 만큼 긴 것
-        if (r.dur >= (uint64_t)m_freq / 1000) {
-            WorkSpan sp;
-            sp.qpc = r.qpc;
-            sp.dur = r.dur;
-            sp.message = r.message;
-            sp.type = r.type;
-            sp.depth = r.depth;
-            sp.flags = r.flags;
-            sp.waitMs = r.type == MQM_REC_MSG ? r.waitMs : 0;
-            m_spans.push_back(sp);
-            if (m_spans.size() > kSpanCap) m_spans.pop_front();
         }
         // 펌프 밖 시간은 정상적인 유휴 작업일 수 있어 임계 초과로 세지 않는다. 펌프 안 지연은 Sent 처리와 같은 것이므로 센다.
         if (over && (r.type != MQM_REC_GAP || (r.flags & MQM_F_INPUMP))) {
@@ -811,14 +796,6 @@ void Analyzer::GetSeries(size_t n, std::vector<Bucket>& out, uint64_t& firstInde
     for (size_t i = 0; i < n; i++) out[i] = m_buckets[(firstIndex + i) % kBucketCap];
 }
 
-bool Analyzer::GetFrontier(uint64_t& qpc, bool& counting)
-{
-    AutoLock lk(m_lock);
-    counting = m_cntStartQpc != 0;
-    qpc = 0;
-    return FindFrontier(qpc);
-}
-
 namespace {
 void PutEntry(std::vector<WinEntry>& out, uint64_t key, uint32_t count, uint32_t over, uint32_t maxUs, uint64_t us,
               uint32_t queued, uint32_t posted)
@@ -902,58 +879,6 @@ void Analyzer::GetWindows(size_t n, std::vector<std::vector<WinEntry> >& out, ui
                 PutEntry(dst, WinKey(MQM_REC_MSG, it->first), 0, 0, 0, 0, (uint32_t)(it->second + 0.5), 0);
             }
         }
-    }
-}
-
-void Analyzer::GetWindowTotals(uint64_t win0, uint64_t win1, std::vector<WinEntry>& out)
-{
-    AutoLock lk(m_lock);
-    out.clear();
-    if (!m_winAny) return;
-    if (win0 < m_winFirst) win0 = m_winFirst;
-    if (win1 > m_winLast + 1) win1 = m_winLast + 1;
-    std::map<uint64_t, WinEntry> agg;
-    for (uint64_t w = win0; w < win1; w++) {
-        const Win& src = m_wins[w % kWinCap];
-        for (Win::const_iterator it = src.begin(); it != src.end(); ++it) {
-            const WinItem& v = it->second;
-            std::map<uint64_t, WinEntry>::iterator f = agg.find(it->first);
-            if (f == agg.end()) {
-                WinEntry e;
-                memset(&e, 0, sizeof(e));
-                e.key = it->first;
-                f = agg.insert(std::make_pair(it->first, e)).first;
-            }
-            WinEntry& e = f->second;
-            e.count += v.count;
-            e.over += v.over;
-            if (v.maxUs > e.maxUs) e.maxUs = v.maxUs;
-            e.us += v.us;
-            if (v.queued > e.queued) e.queued = v.queued;
-            e.posted += v.posted;
-            if (v.posted > e.peakPosted) e.peakPosted = v.posted;
-        }
-    }
-    out.reserve(agg.size());
-    for (std::map<uint64_t, WinEntry>::const_iterator it = agg.begin(); it != agg.end(); ++it) out.push_back(it->second);
-}
-
-void Analyzer::GetSpans(uint64_t qpcFrom, uint64_t qpcTo, std::vector<WorkSpan>& out)
-{
-    AutoLock lk(m_lock);
-    out.clear();
-    // 끝난 시각 순서로 들어 있다. qpcFrom 뒤에 끝난 첫 항목부터 본다.
-    size_t lo = 0, hi = m_spans.size();
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (m_spans[mid].qpc + m_spans[mid].dur < qpcFrom) lo = mid + 1;
-        else hi = mid;
-    }
-    for (size_t i = lo; i < m_spans.size(); i++) {
-        const WorkSpan& sp = m_spans[i];
-        if (sp.qpc <= qpcTo) out.push_back(sp);
-        // 펌프가 직접 돌린 일은 겹치지 않고 차례로 끝나므로, 그런 것이 범위 뒤에서 시작했으면 더 볼 것이 없다.
-        else if (sp.depth == 0 && !(sp.flags & MQM_F_INHANDLER)) break;
     }
 }
 
