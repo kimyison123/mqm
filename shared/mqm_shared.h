@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 #define MQM_MAGIC        0x314D514Du   // 'MQM1'
-#define MQM_VERSION      4u
+#define MQM_VERSION      5u
 #define MQM_HEADER_BYTES 4096u
 #define MQM_RING_BITS    17
 #define MQM_RING_SIZE    (1u << MQM_RING_BITS)
@@ -26,9 +26,10 @@ enum MqmRecType {
     MQM_REC_PROBE = 4,  // 프로브 도착 (큐 깊이 표본)
     MQM_REC_GAP   = 5,  // 메시지와 무관하게 펌프 밖에서 보낸 시간 (OnIdle 등)
     MQM_REC_STACK = 6,  // POST 호출 스택의 뒷부분 (호출 위치마다 한 번만 보낸다)
-    MQM_REC_SAMPLE = 7, // 오래 걸리는 처리 도중에 모니터가 밖에서 채집한 호출 스택 (대상은 만들지 않는다)
-    MQM_REC_POSTCNT = 8 // 어떤 구간에 성공한 post 수 (메시지 ID별). 모니터가 카운터 표를 읽어 만든다.
+    MQM_REC_SAMPLE = 7, // (예전 버전의 기록 파일에만 있다. 읽을 때 무시한다)
+    MQM_REC_POSTCNT = 8,// 어떤 구간에 성공한 post 수 (메시지 ID별). 모니터가 카운터 표를 읽어 만든다.
                         //   qpc = 구간 시작, dur = 구간 길이, message = ID, wParam = 건수
+    MQM_REC_MARK  = 9   // 구간 표시 메시지를 post한 순간 (qpc = 보낸 시각, message, wParam, lParam, tid)
 };
 
 // 레코드 플래그
@@ -89,10 +90,6 @@ struct MqmRecord {
 //   dur = 키(MqmStackKey), depth = 몇 번째 조각인지, 나머지 칸에 주소 6개.
 #define MQM_STACK_PER_REC 6
 #define MQM_STACK_MAX_RECS 2
-
-// MQM_REC_SAMPLE: qpc = 채집한 시각, dur = 그때 하고 있던 일의 시작 시각, depth = 몇 번째 조각인지,
-//   flags = 전체 주소 수, 나머지 칸에 주소 6개 (맨 앞이 그 순간 실행 중이던 곳).
-#define MQM_SAMPLE_MAX_FRAMES 48
 
 static inline uint64_t MqmStackKey(uint64_t c0, uint64_t c1, uint64_t c2)
 {
@@ -175,14 +172,13 @@ struct MqmHeader {
     volatile LONG64 curStartQpc;
     // 프로브 (exe가 쓰고 DLL이 읽는다). 프로브 ID를 MQM_PROBE_SLOTS로 나눈 나머지 칸을 쓴다.
     MqmProbeSlot probes[MQM_PROBE_SLOTS];
-    // 메시지 처리 말고 스레드가 붙잡혀 있는 일의 시작 시각 (0 = 없음). 모니터가 스택을 채집할 때 본다.
-    // 대상 쪽 부담을 줄이려고 잠금 없이 쓴다. 읽는 쪽은 두 번 읽어 같은 값인지 확인한다.
+    // 메시지 처리 말고 스레드가 붙잡혀 있는 일의 시작 시각 (0 = 없음). 대상 쪽 부담을 줄이려고 잠금 없이 쓴다.
     volatile LONG64 gapStartQpc;   // 펌프 밖에서 보내는 시간
     volatile LONG64 sentStartQpc;  // 다른 스레드가 보낸 메시지 (가장 바깥 것)
     // 성공한 post 수
     volatile LONG64 cntStartQpc;   // DLL이 세기 시작한 시각
     volatile LONG   postCntOther;  // 표에 자리가 없던 메시지
-    uint32_t        pad2;
+    volatile LONG   markMsg;       // 구간 표시 메시지 ID (0 = 없음). exe가 쓴다.
     MqmPostCnt      postCnt[MQM_POSTCNT_SLOTS];
 };
 

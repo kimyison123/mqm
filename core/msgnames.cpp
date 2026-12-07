@@ -199,6 +199,11 @@ int LoadUserMsgNames(const std::wstring& path)
     return count;
 }
 
+bool ParseMsgId(const std::wstring& text, uint32_t& id)
+{
+    return ParseId(Trim(text), id);
+}
+
 void AddMsgName(uint32_t id, const std::wstring& name)
 {
     AutoLock lk(g_lock);

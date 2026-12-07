@@ -46,6 +46,12 @@ void CGraphWnd::ResetView()
     m_view.Reset();
 }
 
+void CGraphWnd::SetSelection(bool on, uint64_t fromQpc)
+{
+    m_view.SetSelection(on, fromQpc);
+    if (GetSafeHwnd()) Invalidate(FALSE);
+}
+
 void CGraphWnd::Refresh()
 {
     if (!m_mon || !GetSafeHwnd()) return;

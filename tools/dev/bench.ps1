@@ -33,7 +33,7 @@ foreach ($bits in 64, 32) {
         $target = Start-Process -FilePath $exe -ArgumentList "bench", "13", "`"$file`"" -PassThru
         Start-Sleep -Seconds 2
         if ($null -ne $mode.args) {
-            $cliArgs = @("attach", $target.Id, "--sec", "8", "--nocapture", "--noprobe") + $mode.args
+            $cliArgs = @("attach", $target.Id, "--sec", "8", "--noprobe") + $mode.args
             & "$Bin\mqmcli$bits.exe" @cliArgs 2>&1 | Out-Null
         } else {
             Start-Sleep -Seconds 8

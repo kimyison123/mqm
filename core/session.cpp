@@ -191,6 +191,7 @@ bool Session::Attach(DWORD pid, DWORD tid, const SessionOptions& opt, std::wstri
     m_hdr->hookMask = 0;
     m_hdr->hookError = 0;
     InterlockedExchange(&m_hdr->options, (opt.sent ? MQM_OPT_SENT : 0) | (opt.postTrace ? MQM_OPT_POSTTRACE : 0));
+    InterlockedExchange(&m_hdr->markMsg, (LONG)opt.markMsg);
     InterlockedExchange(&m_hdr->command, MQM_CMD_NONE);
     InterlockedExchange(&m_hdr->state, MQM_STATE_NONE);
     InterlockedExchange64(&m_hdr->writeSeq, 0);
@@ -261,6 +262,7 @@ void Session::SetOptions(const SessionOptions& opt)
 {
     if (!m_hdr) return;
     InterlockedExchange(&m_hdr->options, (opt.sent ? MQM_OPT_SENT : 0) | (opt.postTrace ? MQM_OPT_POSTTRACE : 0));
+    InterlockedExchange(&m_hdr->markMsg, (LONG)opt.markMsg);
     InstallSentHooks(opt.sent);
     if (m_hdr->state == MQM_STATE_ATTACHED) InstallGetMsgHook(opt.sysLoops || !InlinePumpOk());
 }

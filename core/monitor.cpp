@@ -10,11 +10,10 @@
 namespace mqm {
 
 Monitor::Monitor()
-    : m_hThread(NULL), m_hStop(NULL), m_hSampler(NULL), m_hTargetThread(NULL), m_running(false), m_offline(false),
-      m_paused(false), m_targetExited(false), m_pid(0), m_tid(0), m_bits(0), m_queueFull(false), m_sampleCount(0),
-      m_sampleSumStopUs(0), m_sampleMaxStopUs(0), m_capPending(false), m_capQpc(0), m_capCooldownUntil(0),
-      m_capCount(0)
+    : m_hThread(NULL), m_hStop(NULL), m_running(false), m_offline(false), m_paused(false), m_targetExited(false),
+      m_pid(0), m_tid(0), m_bits(0), m_queueFull(false), m_cntOtherPrev(0), m_cntPollQpc(0), m_cntBegun(false)
 {
+    memset(m_cntPrev, 0, sizeof(m_cntPrev));
 }
 
 Monitor::~Monitor()
@@ -28,7 +27,6 @@ bool Monitor::Start(DWORD pid, DWORD tid, const MonitorConfig& cfg, std::wstring
     {
         AutoLock lk(m_lock);
         m_cfg = cfg;
-        m_captures.clear();
     }
     if (!m_sess.Attach(pid, tid, cfg.opt, err)) return false;
 
@@ -46,6 +44,7 @@ bool Monitor::Start(DWORD pid, DWORD tid, const MonitorConfig& cfg, std::wstring
     uint64_t baseWall = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
     m_an.SetThresholds(cfg.thrWaitMs, cfg.thrDurMs);
     m_an.Reset(QpcFreq(), baseQpc, baseWall, cfg.historyCap);
+    m_an.SetMarkMsg(cfg.opt.markMsg);
     m_sym.AttachLive(m_sess.ProcessHandle());
 
     {
@@ -57,13 +56,7 @@ bool Monitor::Start(DWORD pid, DWORD tid, const MonitorConfig& cfg, std::wstring
     m_cntOtherPrev = 0;
     m_cntPollQpc = 0;
     m_cntBegun = false;
-    m_capPending = false;
-    m_capCooldownUntil = 0;
-    m_capCount = 0;
     m_seenAddrs.clear();
-    InterlockedExchange64(&m_sampleCount, 0);
-    InterlockedExchange64(&m_sampleSumStopUs, 0);
-    InterlockedExchange(&m_sampleMaxStopUs, 0);
 
     m_hStop = CreateEventW(NULL, TRUE, FALSE, NULL);
     m_hThread = CreateThread(NULL, 0, ThreadEntry, this, 0, NULL);
@@ -74,9 +67,6 @@ bool Monitor::Start(DWORD pid, DWORD tid, const MonitorConfig& cfg, std::wstring
         m_sym.Detach();
         return false;
     }
-    // 스택 채집용. 열지 못하면(권한 등) 채집만 하지 않는다.
-    m_hTargetThread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, tid);
-    if (m_hTargetThread) m_hSampler = CreateThread(NULL, 0, SampleEntry, this, 0, NULL);
     m_running = true;
     return true;
 }
@@ -84,15 +74,6 @@ bool Monitor::Start(DWORD pid, DWORD tid, const MonitorConfig& cfg, std::wstring
 void Monitor::Stop()
 {
     if (m_hStop) SetEvent(m_hStop);
-    if (m_hSampler) {
-        WaitForSingleObject(m_hSampler, INFINITE);
-        CloseHandle(m_hSampler);
-        m_hSampler = NULL;
-    }
-    if (m_hTargetThread) {
-        CloseHandle(m_hTargetThread);
-        m_hTargetThread = NULL;
-    }
     if (m_hThread) {
         WaitForSingleObject(m_hThread, INFINITE);
         CloseHandle(m_hThread);
@@ -114,6 +95,7 @@ void Monitor::ApplyConfig(const MonitorConfig& cfg)
         m_cfg = cfg;
     }
     m_an.SetThresholds(cfg.thrWaitMs, cfg.thrDurMs);
+    m_an.SetMarkMsg(cfg.opt.markMsg);
     if (m_running) m_sess.SetOptions(cfg.opt);
 }
 
@@ -126,18 +108,6 @@ DWORD WINAPI Monitor::ThreadEntry(LPVOID p)
 {
     ((Monitor*)p)->ThreadLoop();
     return 0;
-}
-
-std::wstring Monitor::CaptureDir()
-{
-    std::wstring dir;
-    {
-        AutoLock lk(m_lock);
-        dir = m_cfg.captureDir;
-    }
-    if (dir.empty()) dir = ExeDir() + L"captures";
-    if (!dir.empty() && dir[dir.size() - 1] != L'\\' && dir[dir.size() - 1] != L'/') dir += L'\\';
-    return dir;
 }
 
 void Monitor::WarmSymbols(const std::vector<MqmRecord>& batch)
@@ -191,7 +161,6 @@ void Monitor::ThreadLoop()
 {
     std::vector<MqmRecord> batch;
     batch.reserve(8192);
-    const int64_t freq = QpcFreq();
     DWORD lastProbeTick = 0;
     bool exitSeen = false;
 
@@ -199,15 +168,10 @@ void Monitor::ThreadLoop()
         DWORD w = WaitForSingleObject(m_hStop, 15);
         if (w != WAIT_TIMEOUT) break;
 
-        int probeMs, preSec, postSec, maxCaps;
-        bool autoCap;
+        int probeMs;
         {
             AutoLock lk(m_lock);
             probeMs = m_cfg.probeIntervalMs;
-            preSec = m_cfg.preSec;
-            postSec = m_cfg.postSec;
-            maxCaps = m_cfg.maxCaptures;
-            autoCap = m_cfg.autoCapture;
         }
 
         // 1) 링버퍼 비우기
@@ -285,163 +249,6 @@ void Monitor::ThreadLoop()
             }
         }
 
-        // 4) 자동 기록
-        uint64_t trig = 0;
-        bool haveTrig = m_an.TakeTrigger(trig);
-        if (autoCap && !m_paused) {
-            if (haveTrig && !m_capPending && m_capCount < maxCaps && now >= m_capCooldownUntil) {
-                m_capPending = true;
-                m_capQpc = trig;
-            }
-            bool due = m_capPending && (now >= m_capQpc + (uint64_t)postSec * (uint64_t)freq || exitSeen);
-            if (due) {
-                m_capPending = false;
-                m_capCooldownUntil = now + (uint64_t)5 * (uint64_t)freq;
-                std::vector<MqmRecord> recs;
-                uint64_t pre = (uint64_t)preSec * (uint64_t)freq;
-                uint64_t from = m_capQpc > pre ? m_capQpc - pre : 0;
-                m_an.CopyRange(from, m_capQpc + (uint64_t)postSec * (uint64_t)freq, recs);
-                if (!recs.empty()) {
-                    LogData d;
-                    FillLog(d, recs);
-                    std::wstring dir = CaptureDir();
-                    CreateDirectoryW(dir.c_str(), NULL);
-                    std::wstring base = BaseName(m_exe);
-                    size_t dot = base.find_last_of(L'.');
-                    if (dot != std::wstring::npos) base = base.substr(0, dot);
-                    if (base.empty()) base = L"target";
-                    SYSTEMTIME st;
-                    GetLocalTime(&st);
-                    std::wstring path = dir + Fmt(L"mqm_%ls_%04u%02u%02u_%02u%02u%02u.mqmlog", base.c_str(),
-                                                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-                    std::wstring err;
-                    if (SaveLog(path, d, err)) {
-                        AutoLock lk(m_lock);
-                        m_captures.push_back(path);
-                        m_capCount++;
-                    }
-                }
-            }
-        } else {
-            m_capPending = false;
-        }
-    }
-}
-
-DWORD WINAPI Monitor::SampleEntry(LPVOID p)
-{
-    ((Monitor*)p)->SampleLoop();
-    return 0;
-}
-
-namespace {
-
-// 훅이 잠금 없이 쓰는 64비트 값을 읽는다. 두 번 읽어 같으면 온전한 값이다.
-uint64_t ReadStable(volatile LONG64* p)
-{
-    for (int i = 0; i < 4; i++) {
-        LONG64 a = ReadI64(p), b = ReadI64(p);
-        if (a == b) return (uint64_t)a;
-    }
-    return 0;
-}
-
-const int      kSampleFastCount = 8;     // 한 번의 긴 처리에서 처음 몇 번은 촘촘히
-const uint32_t kSampleFastMs = 50;
-const uint32_t kSampleSlowMs = 250;      // 그 뒤로는 드문드문
-const int      kSampleMaxPerPeriod = 40;
-
-}  // namespace
-
-// 대상 스레드가 한 가지 일에 오래 붙잡혀 있으면 그 순간의 호출 스택을 밖에서 채집한다.
-// 대상 안에서는 아무 일도 하지 않으므로 평소 부담은 없고, 채집할 때만 스레드를 아주 잠깐 멈춘다.
-void Monitor::SampleLoop()
-{
-    const uint64_t freq = (uint64_t)QpcFreq();
-    uint64_t periodStart = 0;  // 지금 채집 중인 "긴 처리"의 시작 시각
-    int      periodCount = 0;
-    uint64_t nextAt = 0;
-    int64_t  lastDq = -1;      // 꺼낸 메시지 수가 마지막으로 바뀐 때
-    uint64_t lastDqQpc = 0;
-    uint64_t quietSince = 0;   // 추적되는 일이 없는 상태가 이어진 시작 시각 (0 = 지금 무언가 하는 중)
-    std::set<uint64_t> seen;   // 이미 변환해 둔 주소
-
-    for (;;) {
-        if (WaitForSingleObject(m_hStop, 10) != WAIT_TIMEOUT) break;
-        MqmHeader* h = m_sess.Header();
-        bool on;
-        double thrMs;
-        {
-            AutoLock lk(m_lock);
-            on = m_cfg.sampleStacks;
-            thrMs = m_cfg.thrDurMs;
-        }
-        if (!h || !on || m_paused || m_targetExited || h->state != MQM_STATE_ATTACHED) continue;
-        if (thrMs < 20.0) thrMs = 20.0;  // 너무 짧은 처리까지 멈춰 가며 볼 필요는 없다
-        const uint64_t thr = (uint64_t)(thrMs * (double)freq / 1000.0);
-        uint64_t now = QpcNow();
-
-        int64_t dq = ReadI64(&h->dequeueCount);
-        if (dq != lastDq) {
-            lastDq = dq;
-            lastDqQpc = now;
-        }
-
-        // 오래 걸리고 있는 일을 찾는다. 여러 개가 겹쳐 있으면 가장 나중에 시작한 것을 기준으로 삼는다.
-        uint64_t cand[4];
-        cand[0] = h->curActive ? ReadStable(&h->curStartQpc) : 0;  // 메시지 처리
-        cand[1] = ReadStable(&h->sentStartQpc);                    // 다른 스레드가 보낸 메시지 처리
-        cand[2] = ReadStable(&h->gapStartQpc);                     // 펌프 밖
-        cand[3] = 0;
-        if (!cand[0] && !cand[1] && !cand[2]) {
-            // 추적되는 일은 없는데(펌프 호출 안에 있음) 프로브가 큐에서 나오지 못하고 있고 꺼낸 메시지도 없다:
-            // 펌프 호출 안에서 무언가(다른 스레드가 보낸 메시지 처리 등)에 붙잡혀 있다.
-            if (!quietSince) quietSince = now;
-            AutoLock lk(m_lock);
-            if (!m_probes.empty()) {
-                uint64_t p = m_probes.front().postQpc;
-                if (p < lastDqQpc) p = lastDqQpc;
-                if (p < quietSince) p = quietSince;
-                cand[3] = p;
-            }
-        } else {
-            quietSince = 0;
-        }
-        uint64_t start = 0;
-        for (int i = 0; i < 4; i++)
-            if (cand[i] && cand[i] < now && now - cand[i] >= thr && cand[i] > start) start = cand[i];
-        if (!start) continue;
-
-        if (start != periodStart) {
-            periodStart = start;
-            periodCount = 0;
-            nextAt = now;
-        }
-        if (now < nextAt || periodCount >= kSampleMaxPerPeriod) continue;
-
-        std::vector<uint64_t> frames;
-        uint64_t at = 0;
-        uint32_t stopUs = 0;
-        bool ok = m_sym.CaptureStack(m_hTargetThread, frames, at, stopUs, MQM_SAMPLE_MAX_FRAMES);
-        periodCount++;
-        nextAt = QpcNow() + (uint64_t)(periodCount < kSampleFastCount ? kSampleFastMs : kSampleSlowMs) * freq / 1000;
-        if (stopUs) {
-            InterlockedExchangeAdd64(&m_sampleSumStopUs, (LONG64)stopUs);
-            if ((LONG)stopUs > m_sampleMaxStopUs) InterlockedExchange(&m_sampleMaxStopUs, (LONG)stopUs);
-        }
-        if (!ok) continue;
-        // 멈추기 직전에 그 일이 끝났을 수 있다. 끝났으면 엉뚱한 곳의 스택이므로 버린다.
-        bool same = false;
-        if (start == cand[0]) same = h->curActive && ReadStable(&h->curStartQpc) == start;
-        else if (start == cand[1]) same = ReadStable(&h->sentStartQpc) == start;
-        else if (start == cand[2]) same = ReadStable(&h->gapStartQpc) == start;
-        else same = ReadI64(&h->dequeueCount) == dq;
-        if (!same) continue;
-        m_an.AddSample(at, start, frames);
-        InterlockedIncrement64(&m_sampleCount);
-        // 대상이 끝난 뒤에는 주소를 변환할 수 없고, 화면에서 처음 변환하면 심볼을 읽느라 멈칫하므로 여기서 해 둔다.
-        for (size_t i = 0; i < frames.size(); i++)
-            if (seen.insert(frames[i]).second) m_sym.Resolve(frames[i]);
     }
 }
 
@@ -457,7 +264,7 @@ void Monitor::FillLog(LogData& d, std::vector<MqmRecord>& recs)
     d.exe = m_exe;
     d.recs.swap(recs);
     if (!d.recs.empty()) {
-        // 이 구간에 채집한 스택 표본을 덧붙인다 (마지막 레코드가 끝난 뒤 조금까지).
+        // 이 구간에 센 post 수를 덧붙인다.
         uint64_t from = d.recs.front().qpc, to = d.recs.back().qpc;
         for (size_t i = 0; i < d.recs.size(); i++) {
             const MqmRecord& r = d.recs[i];
@@ -466,7 +273,6 @@ void Monitor::FillLog(LogData& d, std::vector<MqmRecord>& recs)
             if (end > to) to = end;
         }
         uint64_t lastQpc = d.recs.back().qpc;
-        m_an.GetSampleRecords(from, to, d.recs);
         m_an.GetPostCountRecords(from, to, d.recs);
         // 호출 스택의 뒷부분은 처음 한 번만 오므로 저장 구간 밖에 있을 수 있다. 알고 있는 것을 끝에 덧붙인다.
         m_an.GetStackRecords(lastQpc, d.recs);
@@ -481,7 +287,7 @@ void Monitor::FillLog(LogData& d, std::vector<MqmRecord>& recs)
             if (r.dur) addrs.insert(r.dur);
             if (r.c1) addrs.insert(r.c1);
             if (r.c2) addrs.insert(r.c2);
-        } else if (r.type == MQM_REC_STACK || r.type == MQM_REC_SAMPLE) {
+        } else if (r.type == MQM_REC_STACK) {
             uint64_t f[MQM_STACK_PER_REC];
             MqmStackGet(&r, f);
             for (int k = 0; k < MQM_STACK_PER_REC; k++)
@@ -551,16 +357,14 @@ bool Monitor::LoadFile(const std::wstring& path, std::wstring& err)
     }
     m_an.Reset(d.qpcFreq, base, wall, d.recs.size() + 1000);
     if (!d.recs.empty()) m_an.Add(d.recs.data(), d.recs.size(), 0);
-    uint64_t dummy;
-    m_an.TakeTrigger(dummy);
+    // 구간 표시: 기록에 보낸 순간(MARK)이 들어 있으면 그 메시지로, 없으면 지금 설정한 메시지로 구간을 다시 나눈다.
+    uint32_t mark = m_an.MarkMsg();
+    if (!mark) {
+        AutoLock lk(m_lock);
+        mark = m_cfg.opt.markMsg;
+    }
+    m_an.SetMarkMsg(mark, true);
     return true;
-}
-
-void Monitor::TakeCaptures(std::vector<std::wstring>& out)
-{
-    AutoLock lk(m_lock);
-    out.swap(m_captures);
-    m_captures.clear();
 }
 
 LiveStatus Monitor::GetStatus()
@@ -571,8 +375,6 @@ LiveStatus Monitor::GetStatus()
     s.targetExited = m_targetExited;
     s.paused = m_paused;
     s.offline = m_offline;
-    s.captureCount = m_capCount;
-    s.capturePending = m_capPending;
     MqmHeader* h = m_running ? m_sess.Header() : NULL;
     if (h) {
         uint64_t now = QpcNow();
@@ -589,9 +391,6 @@ LiveStatus Monitor::GetStatus()
         }
         s.queueFull = m_queueFull;
         s.getMsgHook = m_sess.GetMsgHookOn();
-        s.sampleCount = (uint64_t)ReadI64(&m_sampleCount);
-        s.sampleSumStopUs = (uint64_t)ReadI64(&m_sampleSumStopUs);
-        s.sampleMaxStopUs = (uint32_t)m_sampleMaxStopUs;
         AutoLock lk(m_lock);
         if (!m_probes.empty() && !m_targetExited) {
             const ProbeOut& po = m_probes.front();

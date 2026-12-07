@@ -15,6 +15,9 @@
 #define WM_DEMO_SENT  (WM_APP + 6)  // 다른 스레드가 SendMessage로 보냄
 #define WM_DEMO_SELF  (WM_APP + 7)  // 대상 스레드가 처리 중에 자기 자신에게 다시 post
 #define WM_DEMO_KICK  (WM_APP + 20) // 내부용: 조작판이 SendMessage로 보내 ⑥을 시작시킨다. wParam = 건수
+// 구간 표시: 시나리오를 시작하거나 멈출 때마다 대상 창으로 post한다 (wParam = 1, 2, 3 ...). 처리기는 없다.
+// mqm의 옵션 > 설정 > 구간 표시 메시지에 WM_APP+30을 넣으면 그래프가 이 메시지를 보낸 시각마다 나뉜다.
+#define WM_DEMO_MARK  (WM_APP + 30)
 
 #define DEMO_FLOOD_KINDS   4
 #define DEMO_FLOOD_THREADS 8
@@ -36,6 +39,7 @@ struct DemoState {
     volatile LONG stopAt[SC_COUNT];      // GetTickCount 기준, 0 = 자동 정지 없음
     volatile LONG stopReason[SC_COUNT];
     volatile LONG drain;                 // 큐에 남은 메시지를 처리 시간 없이 비우는 중
+    volatile LONG markNo;                // 마지막으로 보낸 구간 표시의 번호
 
     volatile LONG floodRate;             // 건/초 (모든 스레드 합계)
     volatile LONG floodThreads;          // 보내는 스레드 수 (1 ~ DEMO_FLOOD_THREADS)
@@ -65,6 +69,7 @@ LONG64 DemoRead(volatile LONG64* v);
 bool   DemoPostFlood(int kind);               // 어느 스레드에서나 호출 가능. kind = 0 ~ 3
 bool   DemoPostSelf();                        // 대상 스레드가 자기 자신에게 post
 double DemoFloodShare(int index, int threads); // 폭주 스레드 index가 맡는 비율 (합계 1)
+void   DemoPostMark();                        // 구간 표시를 보낸다 (번호는 하나씩 올라간다)
 void   DemoStart(Scenario sc, int durationSec);
 void   DemoStop(Scenario sc, StopReason why);
 void   DemoStopAll();                         // 남은 메시지는 바로 비운다

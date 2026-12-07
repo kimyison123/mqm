@@ -19,6 +19,7 @@ public:
     void ResetView();           // 새 세션이나 파일을 열 때
     void Refresh();             // 데이터를 다시 가져와 그린다
     uint64_t LastHitQpc() const { return m_hitQpc; }
+    void SetSelection(bool on, uint64_t fromQpc);  // 고른 구간 (시작 시각으로 가리킨다)
 
 protected:
     afx_msg void OnPaint();

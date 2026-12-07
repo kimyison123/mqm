@@ -14,7 +14,9 @@ struct SessionOptions {
     // 시스템 내부 메시지 루프(메뉴, 창 이동, 메시지 상자)가 꺼내는 메시지도 기록한다 (WH_GETMESSAGE 훅 유지).
     // 메시지마다 커널을 거쳐 불리므로 부담이 크다(64비트 약 1.6µs, 32비트 약 9µs/건).
     bool sysLoops;
-    SessionOptions() : sent(false), postTrace(false), sysLoops(false) {}
+    // 구간 표시 메시지 ID (0 = 없음). 대상이 이 메시지를 감시 중인 스레드로 post할 때마다 새 구간이 시작된다.
+    uint32_t markMsg;
+    SessionOptions() : sent(false), postTrace(false), sysLoops(false), markMsg(0) {}
 };
 
 class Session {

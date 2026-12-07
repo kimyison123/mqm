@@ -684,7 +684,8 @@ static void OnPost(HWND hwnd, DWORD threadId, bool threadPost, UINT msg, WPARAM 
     MqmHeader* h = g_hdr;
     if (!h) return;
     bool trace = (h->options & MQM_OPT_POSTTRACE) != 0;
-    if (!ok && !trace) return;
+    bool mark = msg != 0 && (LONG)msg == h->markMsg;
+    if (!ok && !trace && !mark) return;
     DWORD self = GetCurrentThreadId();
     DWORD target;
     if (threadPost) {
@@ -698,6 +699,20 @@ static void OnPost(HWND hwnd, DWORD threadId, bool threadPost, UINT msg, WPARAM 
     }
     if (target != g_tid || msg == g_probeMsg) return;
     if (ok) CountPost(h, msg);
+    // 구간 표시 메시지: 보낸 순간을 따로 알린다. 큐가 밀려 있어도 구간이 "보낸 시각"에서 바로 나뉜다.
+    // 큐가 가득 차서 보내기에 실패해도 알린다 (큐가 막혔을 때가 구간을 가장 나누고 싶은 때다).
+    if (mark) {
+        MqmRecord m;
+        ZeroRec(m);
+        m.type = MQM_REC_MARK;
+        m.qpc = Qpc();
+        m.hwnd = (uint32_t)(uintptr_t)hwnd;
+        m.message = msg;
+        m.wParam = (uint64_t)wp;
+        m.lParam = (uint64_t)lp;
+        m.tid = self;
+        Emit(m);
+    }
     if (!trace) return;
 
     MqmRecord r;

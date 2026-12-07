@@ -11,7 +11,7 @@ public:
     CDemoDlg();
 
     void OnTargetReady();            // 대상 창이 만들어진 뒤 한 번 부른다
-    void RunScenario(LPCWSTR name);  // flood, burst, slow, sent, idle, self, mix
+    void RunScenario(LPCWSTR name, int delaySec = 0);  // flood, burst, slow, sent, idle, self, mix
 
 protected:
     virtual BOOL OnInitDialog();
@@ -42,6 +42,7 @@ private:
     CDashWnd m_dash;
     CListBox m_events;
     int   m_duration;
+    CString m_pending;  // 조금 뒤에 시작할 시나리오 (명령줄)
     int   m_selfCount;
     DWORD m_lastRefresh;
     DWORD m_latShown;

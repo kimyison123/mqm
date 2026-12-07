@@ -11,7 +11,7 @@ const size_t kWinCap = kBucketCap / kWinBuckets;
 const uint32_t kTimeSlackMs = 16;       // MSG.time의 단위
 const size_t kDqTimesCap = 100000;      // 큐 한도(10,000)보다 넉넉하게
 const size_t kPostCntCap = 300000;      // 메모리에 유지할 post 수 기록
-const size_t kSampleCap = 50000;        // 메모리에 유지할 스택 표본 수
+const size_t kMarkCap = 2000;           // 메모리에 유지할 구간 표시 수
 
 // PostMessage로 큐에 들어가는 메시지인지. 입력, 타이머, 그리기는 큐에 쌓이지 않고 필요할 때 만들어지며
 // 순서도 posted 메시지 뒤로 밀리므로 깊이 계산에서 뺀다.
@@ -34,8 +34,9 @@ void ClearBucket(Bucket& b)
 
 Analyzer::Analyzer()
     : m_freq(1), m_baseQpc(0), m_baseWall(0), m_thrWaitMs(200), m_thrDurMs(50), m_thrDurTicks(0),
-      m_sampleSeq(0), m_sampleClearSeq(0), m_pendTotal(0), m_cntStartQpc(0), m_cntNative(false), m_histCap(0), m_histHead(0), m_histCount(0), m_bucketFirst(0), m_bucketLast(0), m_bucketAny(false),
-      m_winFirst(0), m_winLast(0), m_winAny(false), m_trigPending(false), m_trigQpc(0)
+      m_markMsg(0), m_markDropped(0), m_cntStartQpc(0), m_cntNative(false), m_histCap(0), m_histHead(0),
+      m_histCount(0), m_bucketFirst(0), m_bucketLast(0), m_bucketAny(false), m_winFirst(0), m_winLast(0),
+      m_winAny(false)
 {
     memset(&m_tot, 0, sizeof(m_tot));
     m_tot.lastDepth = -1;
@@ -61,10 +62,9 @@ void Analyzer::Reset(int64_t qpcFreq, uint64_t baseQpc, uint64_t baseWallFt, siz
     m_cntStartQpc = 0;
     m_cntNative = false;
     m_stacks.clear();
-    m_samples.clear();
-    m_sampleSeq = 0;
-    m_sampleClearSeq = 0;
-    m_pendTotal = 0;
+    m_markMsg = 0;
+    m_marks.clear();
+    m_markDropped = 0;
     m_stats.clear();
     m_posts.clear();
     m_buckets.clear();
@@ -81,8 +81,6 @@ void Analyzer::Reset(int64_t qpcFreq, uint64_t baseQpc, uint64_t baseWallFt, siz
     memset(&m_tot, 0, sizeof(m_tot));
     m_tot.lastDepth = -1;
     m_tot.maxDepth = -1;
-    m_trigPending = false;
-    m_trigQpc = 0;
 }
 
 void Analyzer::ClearStats()
@@ -90,7 +88,6 @@ void Analyzer::ClearStats()
     AutoLock lk(m_lock);
     m_stats.clear();
     m_posts.clear();
-    m_sampleClearSeq = m_sampleSeq;
     uint64_t lost = m_tot.lost;
     memset(&m_tot, 0, sizeof(m_tot));
     m_tot.lost = lost;
@@ -232,28 +229,7 @@ bool Analyzer::IsOver(const MqmRecord& r) const
 
 void Analyzer::AddOne(const MqmRecord& r)
 {
-    if (r.type == MQM_REC_SAMPLE) {
-        // 기록 파일에서 읽은 스택 표본. 조각을 모아 하나로 되돌린다. 히스토리와 통계에는 넣지 않는다.
-        if (r.depth == 0) {
-            m_pendSample = StackSample();
-            m_pendSample.qpc = r.qpc;
-            m_pendSample.startQpc = r.dur;
-            m_pendTotal = r.flags > MQM_SAMPLE_MAX_FRAMES ? MQM_SAMPLE_MAX_FRAMES : r.flags;
-        } else if (m_pendTotal == 0 || r.qpc != m_pendSample.qpc ||
-                   (size_t)r.depth * MQM_STACK_PER_REC != m_pendSample.frames.size()) {
-            m_pendTotal = 0;  // 짝이 맞지 않는 조각
-            return;
-        }
-        uint64_t f[MQM_STACK_PER_REC];
-        MqmStackGet(&r, f);
-        for (int k = 0; k < MQM_STACK_PER_REC && m_pendSample.frames.size() < m_pendTotal; k++)
-            m_pendSample.frames.push_back(f[k]);
-        if (m_pendTotal != 0 && m_pendSample.frames.size() >= m_pendTotal) {
-            PushSample(m_pendSample);
-            m_pendTotal = 0;
-        }
-        return;
-    }
+    if (r.type == MQM_REC_SAMPLE) return;  // 예전 버전의 기록 파일에 있는 스택 표본. 쓰지 않는다.
     if (r.type == MQM_REC_POSTCNT) {
         // 기록 파일에서 읽은 post 수. 이 파일에는 표에서 센 값이 있으므로 POST 레코드로 채운 것은 버린다.
         if (!m_cntNative) {
@@ -286,17 +262,8 @@ void Analyzer::AddOne(const MqmRecord& r)
     case MQM_REC_MSG:
     case MQM_REC_SENT:
     case MQM_REC_GAP: {
-        uint64_t key = ((uint64_t)r.type << 32) | r.message;  // GAP의 message는 펌프 밖/안 구분이다
-        MsgStat& st = m_stats[key];
-        if (st.count == 0) {
-            st.message = r.message;
-            st.type = r.type;
-        }
-        st.count++;
-        st.sumDur += r.dur;
-        if (r.dur > st.maxDur) st.maxDur = r.dur;
-        bool over = IsOver(r);
-        if (over) st.over++;
+        AddStat(m_stats, r);
+        const bool over = IsOver(r);
 
         uint64_t endQpc = r.qpc + r.dur;
         const uint64_t wkey = WinKey(r.type, r.message);
@@ -304,8 +271,7 @@ void Analyzer::AddOne(const MqmRecord& r)
         const uint32_t durUs = durUs64 > 0xFFFFFFFFull ? 0xFFFFFFFFu : (uint32_t)durUs64;
         if (r.type == MQM_REC_MSG) {
             m_tot.msgCount++;
-            st.sumWait += r.waitMs;
-            if (r.waitMs > st.maxWait) st.maxWait = r.waitMs;
+            if (m_markMsg != 0 && r.message == m_markMsg) MarkFromRecord(r);
             if (r.waitMs > m_tot.maxWaitMs) m_tot.maxWaitMs = r.waitMs;
             if (r.dur > m_tot.maxDur) m_tot.maxDur = r.dur;
             const bool queued = IsQueuedPost(r.message);
@@ -362,37 +328,15 @@ void Analyzer::AddOne(const MqmRecord& r)
             if (!(r.type == MQM_REC_SENT && (r.flags & MQM_F_INHANDLER))) AddWinSpan(wkey, r.qpc, r.dur);
         }
         // 펌프 밖 시간은 정상적인 유휴 작업일 수 있어 임계 초과로 세지 않는다. 펌프 안 지연은 Sent 처리와 같은 것이므로 센다.
-        if (over && (r.type != MQM_REC_GAP || (r.flags & MQM_F_INPUMP))) {
-            m_tot.overCount++;
-            if (!m_trigPending) {
-                m_trigPending = true;
-                m_trigQpc = endQpc;
-            }
-        }
+        if (over && (r.type != MQM_REC_GAP || (r.flags & MQM_F_INPUMP))) m_tot.overCount++;
         break;
     }
     case MQM_REC_POST: {
         m_tot.postCount++;
-        PostKey k;
-        k.message = r.message;
-        k.tid = r.tid;
-        k.c0 = r.dur;
-        k.c1 = r.c1;
-        k.c2 = r.c2;
-        PostStat& ps = m_posts[k];
-        if (ps.count == 0) {
-            ps.message = r.message;
-            ps.tid = r.tid;
-            ps.c0 = r.dur;
-            ps.c1 = r.c1;
-            ps.c2 = r.c2;
-        }
-        ps.count++;
-        if (r.flags & MQM_F_POSTFAILED) { ps.fail++; m_tot.postFail++; }
-        else if (!m_cntNative) {
-            PushPostCount(r.qpc, r.qpc, r.message, 1);  // 카운터 표가 없던 때의 기록
-        }
-        if (r.flags & MQM_F_QUOTA) { ps.quota++; m_tot.postQuota++; }
+        AddPostStat(m_posts, r);
+        if (r.flags & MQM_F_POSTFAILED) m_tot.postFail++;
+        else if (!m_cntNative) PushPostCount(r.qpc, r.qpc, r.message, 1);  // 카운터 표가 없던 때의 기록
+        if (r.flags & MQM_F_QUOTA) m_tot.postQuota++;
         if (r.flags & MQM_F_POSTFAILED) {
             Bucket* b = BucketAt(BucketIndex(r.qpc));
             if (b) b->postFail++;
@@ -414,9 +358,208 @@ void Analyzer::AddOne(const MqmRecord& r)
         }
         break;
     }
+    case MQM_REC_MARK:
+        MarkFromRecord(r);
+        break;
     default:
         break;
     }
+}
+
+void Analyzer::AddStat(std::map<uint64_t, MsgStat>& stats, const MqmRecord& r) const
+{
+    uint64_t key = ((uint64_t)r.type << 32) | r.message;  // GAP의 message는 펌프 밖/안 구분이다
+    MsgStat& st = stats[key];
+    if (st.count == 0) {
+        st.message = r.message;
+        st.type = r.type;
+    }
+    st.count++;
+    st.sumDur += r.dur;
+    if (r.dur > st.maxDur) st.maxDur = r.dur;
+    if (IsOver(r)) st.over++;
+    if (r.type == MQM_REC_MSG) {
+        st.sumWait += r.waitMs;
+        if (r.waitMs > st.maxWait) st.maxWait = r.waitMs;
+    }
+}
+
+void Analyzer::AddPostStat(std::map<PostKey, PostStat>& posts, const MqmRecord& r) const
+{
+    PostKey k;
+    k.message = r.message;
+    k.tid = r.tid;
+    k.c0 = r.dur;
+    k.c1 = r.c1;
+    k.c2 = r.c2;
+    PostStat& ps = posts[k];
+    if (ps.count == 0) {
+        ps.message = r.message;
+        ps.tid = r.tid;
+        ps.c0 = r.dur;
+        ps.c1 = r.c1;
+        ps.c2 = r.c2;
+    }
+    ps.count++;
+    if (r.flags & MQM_F_POSTFAILED) ps.fail++;
+    if (r.flags & MQM_F_QUOTA) ps.quota++;
+}
+
+// ---------------------------------------------------------------------------------------------
+// 구간 표시
+// ---------------------------------------------------------------------------------------------
+void Analyzer::InsertMarker(const Marker& m)
+{
+    // 거의 시간순으로 오지만, 꺼낸 뒤에 되짚은 표시는 이미 있는 표시보다 앞일 수 있다.
+    size_t at = m_marks.size();
+    while (at > 0 && m_marks[at - 1].qpc > m.qpc) at--;
+    m_marks.insert(m_marks.begin() + at, m);
+    if (m_marks.size() > kMarkCap) {
+        m_marks.erase(m_marks.begin());
+        m_markDropped++;
+    }
+}
+
+void Analyzer::MarkFromRecord(const MqmRecord& r)
+{
+    Marker m;
+    m.wParam = r.wParam;
+    m.lParam = r.lParam;
+    m.number = 0;
+    m.matched = false;
+    if (r.type == MQM_REC_MARK) {
+        // 대상이 구간 표시 메시지를 post한 순간이다.
+        if (m_markMsg == 0) m_markMsg = r.message;  // 기록 파일: 저장할 때 쓰던 구간 표시 메시지
+        if (r.message != m_markMsg) return;
+        m.qpc = r.qpc;
+        m.exact = true;
+        InsertMarker(m);
+        return;
+    }
+    // 큐에서 꺼낸 구간 표시 메시지. 보낸 순간을 이미 잡았으면(대상 안에서 보낸 것) 그 표시와 짝만 짓는다.
+    // 못 잡았으면(다른 프로세스가 보냈거나 구간 표시를 정하기 전에 보낸 것) MSG.time으로 되짚은 시각에 표시를 만든다.
+    const uint64_t posted = PostQpc(r);
+    const uint64_t tol = (uint64_t)m_freq / 5;  // 200ms
+    Marker* hit = NULL;
+    for (size_t i = m_marks.size(); i-- > 0;) {
+        Marker& k = m_marks[i];
+        if (k.qpc + tol < posted) break;
+        if (k.qpc > posted + tol) continue;
+        if (k.exact && !k.matched && k.wParam == r.wParam && k.lParam == r.lParam) hit = &k;  // 가장 앞선 것
+    }
+    if (hit) {
+        hit->matched = true;
+        return;
+    }
+    m.qpc = posted;
+    m.exact = false;
+    m.matched = true;
+    InsertMarker(m);
+}
+
+// 잠금을 잡은 상태에서 호출한다.
+void Analyzer::RebuildMarkers()
+{
+    m_marks.clear();
+    m_markDropped = 0;
+    if (m_markMsg == 0) return;
+    for (size_t i = 0; i < m_histCount; i++) {
+        size_t pos = (m_histHead + m_histCap - m_histCount + i) % m_histCap;
+        const MqmRecord& r = m_hist[pos];
+        if (r.message != m_markMsg) continue;
+        if (r.type == MQM_REC_MARK || r.type == MQM_REC_MSG) MarkFromRecord(r);
+    }
+}
+
+void Analyzer::SetMarkMsg(uint32_t message, bool rebuild)
+{
+    AutoLock lk(m_lock);
+    if (message == m_markMsg && !rebuild) return;
+    m_markMsg = message;
+    RebuildMarkers();
+}
+
+uint32_t Analyzer::MarkMsg()
+{
+    AutoLock lk(m_lock);
+    return m_markMsg;
+}
+
+void Analyzer::GetMarkers(std::vector<Marker>& out)
+{
+    AutoLock lk(m_lock);
+    out = m_marks;
+    // 보낸 쪽이 wParam에 번호를 실어 보냈으면 그 값을 구간 번호로 쓴다. 번호로 보이지 않으면(포인터 등) 순번을 쓴다.
+    bool any = false, small = true;
+    for (size_t i = 0; i < out.size(); i++) {
+        if (out[i].wParam != 0) any = true;
+        if (out[i].wParam >= 1000000) small = false;
+    }
+    const bool useW = any && small;
+    for (size_t i = 0; i < out.size(); i++)
+        out[i].number = useW ? (uint32_t)out[i].wParam : m_markDropped + (uint32_t)i + 1;
+}
+
+void Analyzer::GetSections(std::vector<Section>& out)
+{
+    std::vector<Marker> marks;
+    GetMarkers(marks);
+    out.clear();
+    if (marks.empty()) return;
+    out.reserve(marks.size() + 1);
+    Section s;
+    s.from = 0;
+    s.to = marks[0].qpc;
+    s.number = 0;
+    s.marked = false;
+    s.exact = true;
+    s.wParam = s.lParam = 0;
+    out.push_back(s);
+    for (size_t i = 0; i < marks.size(); i++) {
+        s.from = marks[i].qpc;
+        s.to = i + 1 < marks.size() ? marks[i + 1].qpc : kOpenEnd;
+        s.number = marks[i].number;
+        s.marked = true;
+        s.exact = marks[i].exact;
+        s.wParam = marks[i].wParam;
+        s.lParam = marks[i].lParam;
+        out.push_back(s);
+    }
+}
+
+std::wstring SectionName(const Section& s)
+{
+    return s.marked ? Fmt(L"구간 %u", s.number) : std::wstring(L"첫 구간 표시 전");
+}
+
+void Analyzer::GetStatsIn(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MsgStat>& out)
+{
+    AutoLock lk(m_lock);
+    std::map<uint64_t, MsgStat> stats;
+    for (size_t i = 0; i < m_histCount; i++) {
+        size_t pos = (m_histHead + m_histCap - m_histCount + i) % m_histCap;
+        const MqmRecord& r = m_hist[pos];
+        if (r.qpc < qpcFrom || r.qpc >= qpcTo) continue;
+        if (r.type == MQM_REC_MSG || r.type == MQM_REC_SENT || r.type == MQM_REC_GAP) AddStat(stats, r);
+    }
+    out.clear();
+    out.reserve(stats.size());
+    for (std::map<uint64_t, MsgStat>::iterator it = stats.begin(); it != stats.end(); ++it) out.push_back(it->second);
+}
+
+void Analyzer::GetPostStatsIn(uint64_t qpcFrom, uint64_t qpcTo, std::vector<PostStat>& out)
+{
+    AutoLock lk(m_lock);
+    std::map<PostKey, PostStat> posts;
+    for (size_t i = 0; i < m_histCount; i++) {
+        size_t pos = (m_histHead + m_histCap - m_histCount + i) % m_histCap;
+        const MqmRecord& r = m_hist[pos];
+        if (r.type != MQM_REC_POST || r.qpc < qpcFrom || r.qpc >= qpcTo) continue;
+        AddPostStat(posts, r);
+    }
+    out.clear();
+    out.reserve(posts.size());
+    for (std::map<PostKey, PostStat>::iterator it = posts.begin(); it != posts.end(); ++it) out.push_back(it->second);
 }
 
 uint64_t Analyzer::PostQpc(const MqmRecord& r) const
@@ -629,105 +772,6 @@ void Analyzer::GetStackRecords(uint64_t qpc, std::vector<MqmRecord>& out)
     }
 }
 
-// 잠금을 잡은 상태에서 호출한다.
-void Analyzer::PushSample(const StackSample& s)
-{
-    m_samples.push_back(s);
-    m_samples.back().seq = ++m_sampleSeq;
-    if (m_samples.size() > kSampleCap) m_samples.pop_front();
-}
-
-size_t Analyzer::SampleLower(uint64_t qpc) const
-{
-    size_t lo = 0, hi = m_samples.size();
-    while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        if (m_samples[mid].qpc < qpc) lo = mid + 1;
-        else hi = mid;
-    }
-    return lo;
-}
-
-void Analyzer::AddSample(uint64_t qpc, uint64_t startQpc, const std::vector<uint64_t>& frames)
-{
-    if (frames.empty()) return;
-    AutoLock lk(m_lock);
-    StackSample s;
-    s.qpc = qpc;
-    s.startQpc = startQpc;
-    s.frames = frames;
-    PushSample(s);
-}
-
-uint64_t Analyzer::SampleSeq()
-{
-    AutoLock lk(m_lock);
-    return m_sampleSeq;
-}
-
-uint64_t Analyzer::SampleClearSeq()
-{
-    AutoLock lk(m_lock);
-    return m_sampleClearSeq;
-}
-
-void Analyzer::GetSamplesAfter(uint64_t afterSeq, std::vector<StackSample>& out)
-{
-    AutoLock lk(m_lock);
-    out.clear();
-    if (m_samples.empty() || afterSeq >= m_sampleSeq) return;
-    uint64_t first = m_samples.front().seq;
-    size_t i = afterSeq + 1 > first ? (size_t)(afterSeq + 1 - first) : 0;
-    for (; i < m_samples.size(); i++) out.push_back(m_samples[i]);
-}
-
-void Analyzer::GetSamplesIn(uint64_t qpcFrom, uint64_t qpcTo, std::vector<StackSample>& out)
-{
-    AutoLock lk(m_lock);
-    out.clear();
-    for (size_t i = SampleLower(qpcFrom); i < m_samples.size() && m_samples[i].qpc <= qpcTo; i++)
-        out.push_back(m_samples[i]);
-}
-
-size_t Analyzer::CountSamplesIn(uint64_t qpcFrom, uint64_t qpcTo)
-{
-    AutoLock lk(m_lock);
-    if (m_samples.empty() || qpcTo < qpcFrom) return 0;
-    size_t a = SampleLower(qpcFrom), b = SampleLower(qpcTo + 1);
-    return b > a ? b - a : 0;
-}
-
-bool Analyzer::GetSample(uint64_t seq, StackSample& out)
-{
-    AutoLock lk(m_lock);
-    if (m_samples.empty() || seq < m_samples.front().seq || seq > m_sampleSeq) return false;
-    out = m_samples[(size_t)(seq - m_samples.front().seq)];
-    return true;
-}
-
-void Analyzer::GetSampleRecords(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MqmRecord>& out)
-{
-    AutoLock lk(m_lock);
-    for (size_t i = SampleLower(qpcFrom); i < m_samples.size() && m_samples[i].qpc <= qpcTo; i++) {
-        const StackSample& s = m_samples[i];
-        size_t total = s.frames.size();
-        if (total > MQM_SAMPLE_MAX_FRAMES) total = MQM_SAMPLE_MAX_FRAMES;
-        for (size_t base = 0; base < total; base += MQM_STACK_PER_REC) {
-            uint64_t f[MQM_STACK_PER_REC];
-            for (size_t k = 0; k < MQM_STACK_PER_REC; k++) f[k] = base + k < total ? s.frames[base + k] : 0;
-            MqmRecord r;
-            memset(&r, 0, sizeof(r));
-            r.type = MQM_REC_SAMPLE;
-            r.qpc = s.qpc;
-            r.dur = s.startQpc;
-            r.depth = (uint16_t)(base / MQM_STACK_PER_REC);
-            r.flags = (uint32_t)total;
-            MqmStackPut(&r, f);
-            out.push_back(r);
-        }
-    }
-}
-
 void Analyzer::SetDepth(uint64_t qpc, int32_t depth)
 {
     if (depth > m_tot.maxDepth) m_tot.maxDepth = depth;
@@ -929,15 +973,6 @@ void Analyzer::CopyAll(std::vector<MqmRecord>& out)
         size_t pos = (m_histHead + m_histCap - m_histCount + i) % m_histCap;
         out.push_back(m_hist[pos]);
     }
-}
-
-bool Analyzer::TakeTrigger(uint64_t& qpc)
-{
-    AutoLock lk(m_lock);
-    if (!m_trigPending) return false;
-    m_trigPending = false;
-    qpc = m_trigQpc;
-    return true;
 }
 
 double Analyzer::RelSec(uint64_t qpc) const

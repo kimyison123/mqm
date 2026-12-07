@@ -51,6 +51,12 @@ bool DemoPostSelf()
     return CountPost(::PostMessageW(g_demo.hwndTarget, WM_DEMO_SELF, 0, (LPARAM)::GetTickCount()));
 }
 
+void DemoPostMark()
+{
+    LONG n = InterlockedIncrement(&g_demo.markNo);
+    ::PostMessageW(g_demo.hwndTarget, WM_DEMO_MARK, (WPARAM)n, (LPARAM)::GetTickCount());
+}
+
 // 스레드마다 보내는 양을 다르게 한다 (4 : 2 : 1 : 1 ...). 누가 가장 많이 보내는지 찾아보라는 뜻이다.
 double DemoFloodShare(int index, int threads)
 {
@@ -73,20 +79,25 @@ void DemoStart(Scenario sc, int durationSec)
     }
     InterlockedExchange(&g_demo.drain, 0);
     InterlockedExchange(&g_demo.stopAt[sc], stopAt);
+    DemoPostMark();  // 여기부터 새 구간
     InterlockedExchange(&g_demo.on[sc], 1);
 }
 
 void DemoStop(Scenario sc, StopReason why)
 {
     InterlockedExchange(&g_demo.stopReason[sc], (LONG)why);
-    InterlockedExchange(&g_demo.on[sc], 0);
+    if (InterlockedExchange(&g_demo.on[sc], 0)) DemoPostMark();
 }
 
 void DemoStopAll()
 {
+    bool any = false;
     for (int i = 0; i < SC_COUNT; i++) {
-        if (g_demo.on[i]) DemoStop((Scenario)i, STOP_USER);
+        if (!g_demo.on[i]) continue;
+        InterlockedExchange(&g_demo.stopReason[i], (LONG)STOP_USER);
+        if (InterlockedExchange(&g_demo.on[i], 0)) any = true;
     }
+    if (any) DemoPostMark();  // 여러 개를 함께 멈춰도 구간은 한 번만 나눈다
     InterlockedExchange(&g_demo.drain, 1);
 }
 
@@ -244,10 +255,11 @@ BOOL CDemoApp::InitInstance()
     for (int i = 0; i < DEMO_FLOOD_THREADS; i++)
         m_threads[2 + i] = ::CreateThread(NULL, 0, FloodThread, (LPVOID)(INT_PTR)i, 0, NULL);
 
-    // mqmdemo flood|burst|slow|sent|idle|self|mix : 시작하자마자 해당 시나리오를 실행한다.
+    // mqmdemo flood|burst|slow|sent|idle|self|mix [초] : 해당 시나리오를 실행한다.
+    // 초를 주면 그만큼 기다렸다가 시작한다 (mqm을 먼저 붙여 두고 시작부터 지켜볼 때).
     int argc = 0;
     LPWSTR* argv = ::CommandLineToArgvW(::GetCommandLineW(), &argc);
-    if (argv && argc >= 2) dlg->RunScenario(argv[1]);
+    if (argv && argc >= 2) dlg->RunScenario(argv[1], argc >= 3 ? _wtoi(argv[2]) : 0);
     if (argv) ::LocalFree(argv);
     return TRUE;
 }

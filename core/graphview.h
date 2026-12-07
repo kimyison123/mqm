@@ -2,6 +2,7 @@
 //
 // 큐에 쌓인 수와 UI 스레드 점유를 메시지별로 쌓아 그린다 (1초 단위).
 // 어떤 메시지가 큐를 채우고 있는지, 어떤 메시지가 스레드 시간을 쓰는지가 색으로 바로 보인다.
+// 구간 표시가 있으면 그 시각에 세로줄과 구간 번호를 그리고, 고른 구간은 바탕색으로 표시한다.
 #pragma once
 
 #include "analyzer.h"
@@ -21,6 +22,8 @@ public:
 
     bool SetHover(int x, int y);       // 없으면 (-1, -1). 다시 그려야 하면 true
     uint64_t Click(int x, int y);      // 누른 곳의 시각 (QPC). 그래프 밖이면 0
+    // 고른 구간 (구간이 시작하는 시각으로 가리킨다). on = false면 고른 구간 없음.
+    void SetSelection(bool on, uint64_t fromQpc);
 
 private:
     struct Tip {
@@ -32,6 +35,11 @@ private:
     size_t TotalBuckets() const;
     int  XofBucket(double absBucket) const;      // 그래프의 x (m_left..m_right)
     int64_t BucketAtX(int x) const;              // m_series의 번호, 없으면 -1
+    int  XofQpc(uint64_t qpc) const;
+    uint64_t QpcAtX(int x) const;                // 그래프 밖이면 0
+    const Section* SectionAt(uint64_t qpc) const;
+    void DrawSelection(HDC dc, const RECT& p);
+    void DrawMarkers(HDC dc);
     std::wstring EntityName(uint64_t key) const;
 
     void DrawEmpty(HDC dc, const RECT& rc);
@@ -52,6 +60,9 @@ private:
     uint64_t m_winFirst;
     uint64_t m_slotKey[5];          // 색 자리마다 맡은 메시지 (0 = 비어 있음)
     bool     m_others;
+    std::vector<Section> m_sections;
+    bool     m_selOn;
+    uint64_t m_selFrom;
 
     // 그릴 때 정해지는 배치 (마우스 처리에 쓴다)
     int      m_dpi, m_lineH, m_charW;

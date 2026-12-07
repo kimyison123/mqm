@@ -12,15 +12,12 @@ namespace {
 
 const UINT_PTR kTimerId = 1;
 const UINT kTimerMs = 250;
-const size_t kLiveLogRows = 50000;    // 실시간으로 따라갈 때 보여 주는 최근 행 수
-const size_t kFullLogRows = 1000000;  // 고정했을 때 보여 주는 최대 행 수
 
-enum { TAB_STATS = 0, TAB_QUEUE = 1, TAB_LOG = 2, TAB_POST = 3, TAB_HOT = 4 };
+enum { TAB_MSG = 0, TAB_POST = 1 };
 
 const COLORREF kOverBack = RGB(255, 226, 222);
 const COLORREF kSentText = RGB(32, 84, 170);
 const COLORREF kGapText = RGB(150, 100, 20);
-const COLORREF kPostText = RGB(110, 110, 110);
 
 int RangeSecOf(UINT id)
 {
@@ -38,6 +35,11 @@ uint64_t StatKey(const MsgStat& s)
     return ((uint64_t)s.type << 32) | s.message;
 }
 
+std::wstring ShortTime(const std::wstring& wall)  // HH:MM:SS.mmm -> HH:MM:SS.m
+{
+    return (wall.size() == 12 && wall[2] == L':') ? wall.substr(0, 10) : wall;
+}
+
 }  // namespace
 
 BEGIN_MESSAGE_MAP(CMainFrame, CFrameWnd)
@@ -53,64 +55,37 @@ BEGIN_MESSAGE_MAP(CMainFrame, CFrameWnd)
     ON_COMMAND(ID_FILE_DETACH, &CMainFrame::OnFileDetach)
     ON_COMMAND(ID_FILE_OPENLOG, &CMainFrame::OnFileOpenLog)
     ON_COMMAND(ID_FILE_SAVELOG, &CMainFrame::OnFileSaveLog)
-    ON_COMMAND(ID_FILE_OPENCAPDIR, &CMainFrame::OnFileOpenCapDir)
     ON_COMMAND(ID_FILE_QUIT, &CMainFrame::OnFileQuit)
     ON_COMMAND(ID_VIEW_PAUSE, &CMainFrame::OnViewPause)
     ON_COMMAND(ID_VIEW_CLEAR, &CMainFrame::OnViewClear)
-    ON_COMMAND(ID_VIEW_AUTOSCROLL, &CMainFrame::OnViewFollow)
+    ON_COMMAND(ID_VIEW_ALLSECTIONS, &CMainFrame::OnViewAllSections)
     ON_COMMAND_RANGE(ID_VIEW_RANGE_30, ID_VIEW_RANGE_ALL, &CMainFrame::OnViewRange)
-    ON_COMMAND(ID_LOG_ONLYOVER, &CMainFrame::OnLogOnlyOver)
-    ON_COMMAND(ID_LOG_SHOWPOST, &CMainFrame::OnLogShowPost)
-    ON_COMMAND(ID_LOG_SHOWPROBE, &CMainFrame::OnLogShowProbe)
-    ON_COMMAND(ID_LOG_FILTERMSG, &CMainFrame::OnLogFilterMsg)
-    ON_COMMAND(ID_LOG_FILTERCLEAR, &CMainFrame::OnLogFilterClear)
-    ON_COMMAND(ID_OPT_SENT, &CMainFrame::OnOptSent)
     ON_COMMAND(ID_OPT_POSTTRACE, &CMainFrame::OnOptPostTrace)
-    ON_COMMAND(ID_OPT_AUTOCAPTURE, &CMainFrame::OnOptAutoCapture)
     ON_COMMAND(ID_OPT_SETTINGS, &CMainFrame::OnOptSettings)
-    ON_COMMAND(ID_OPT_SYSLOOPS, &CMainFrame::OnOptSysLoops)
-    ON_COMMAND(ID_OPT_SAMPLE, &CMainFrame::OnOptSample)
 
     ON_UPDATE_COMMAND_UI(ID_FILE_DETACH, &CMainFrame::OnUpdateDetach)
     ON_UPDATE_COMMAND_UI(ID_FILE_SAVELOG, &CMainFrame::OnUpdateSaveLog)
     ON_UPDATE_COMMAND_UI(ID_VIEW_PAUSE, &CMainFrame::OnUpdatePause)
-    ON_UPDATE_COMMAND_UI(ID_VIEW_AUTOSCROLL, &CMainFrame::OnUpdateFollow)
+    ON_UPDATE_COMMAND_UI(ID_VIEW_ALLSECTIONS, &CMainFrame::OnUpdateAllSections)
     ON_UPDATE_COMMAND_UI_RANGE(ID_VIEW_RANGE_30, ID_VIEW_RANGE_ALL, &CMainFrame::OnUpdateRange)
-    ON_UPDATE_COMMAND_UI(ID_LOG_ONLYOVER, &CMainFrame::OnUpdateOnlyOver)
-    ON_UPDATE_COMMAND_UI(ID_LOG_SHOWPOST, &CMainFrame::OnUpdateShowPost)
-    ON_UPDATE_COMMAND_UI(ID_LOG_SHOWPROBE, &CMainFrame::OnUpdateShowProbe)
-    ON_UPDATE_COMMAND_UI(ID_LOG_FILTERMSG, &CMainFrame::OnUpdateFilterMsg)
-    ON_UPDATE_COMMAND_UI(ID_LOG_FILTERCLEAR, &CMainFrame::OnUpdateFilterClear)
-    ON_UPDATE_COMMAND_UI(ID_OPT_SENT, &CMainFrame::OnUpdateOptSent)
     ON_UPDATE_COMMAND_UI(ID_OPT_POSTTRACE, &CMainFrame::OnUpdateOptPostTrace)
-    ON_UPDATE_COMMAND_UI(ID_OPT_AUTOCAPTURE, &CMainFrame::OnUpdateOptAutoCapture)
-    ON_UPDATE_COMMAND_UI(ID_OPT_SYSLOOPS, &CMainFrame::OnUpdateOptSysLoops)
-    ON_UPDATE_COMMAND_UI(ID_OPT_SAMPLE, &CMainFrame::OnUpdateOptSample)
 
     ON_NOTIFY(TCN_SELCHANGE, IDC_TAB, &CMainFrame::OnTabChange)
     ON_NOTIFY(LVN_GETDISPINFO, IDC_LIST_STATS, &CMainFrame::OnGetDispInfoStats)
-    ON_NOTIFY(LVN_GETDISPINFO, IDC_LIST_LOG, &CMainFrame::OnGetDispInfoLog)
     ON_NOTIFY(LVN_GETDISPINFO, IDC_LIST_POST, &CMainFrame::OnGetDispInfoPost)
-    ON_NOTIFY(LVN_GETDISPINFO, IDC_LIST_QUEUE, &CMainFrame::OnGetDispInfoQueue)
-    ON_NOTIFY(NM_DBLCLK, IDC_LIST_QUEUE, &CMainFrame::OnDblClkQueue)
     ON_NOTIFY(LVN_COLUMNCLICK, IDC_LIST_STATS, &CMainFrame::OnColumnClickStats)
     ON_NOTIFY(LVN_COLUMNCLICK, IDC_LIST_POST, &CMainFrame::OnColumnClickPost)
     ON_NOTIFY(NM_DBLCLK, IDC_LIST_STATS, &CMainFrame::OnDblClkStats)
     ON_NOTIFY(NM_DBLCLK, IDC_LIST_POST, &CMainFrame::OnDblClkPost)
-    ON_NOTIFY(LVN_GETDISPINFO, IDC_LIST_HOT, &CMainFrame::OnGetDispInfoHot)
-    ON_NOTIFY(NM_DBLCLK, IDC_LIST_HOT, &CMainFrame::OnDblClkHot)
-    ON_NOTIFY(NM_DBLCLK, IDC_LIST_LOG, &CMainFrame::OnDblClkLog)
-    ON_NOTIFY(NM_CLICK, IDC_LIST_LOG, &CMainFrame::OnClickLog)
-    ON_NOTIFY(NM_CUSTOMDRAW, IDC_LIST_LOG, &CMainFrame::OnCustomDrawLog)
     ON_NOTIFY(NM_CUSTOMDRAW, IDC_LIST_STATS, &CMainFrame::OnCustomDrawStats)
 END_MESSAGE_MAP()
 
 CMainFrame::CMainFrame()
-    : m_dpi(96), m_curTab(TAB_STATS), m_tick(0), m_exitHandled(false), m_rateTick(0), m_statSortCol(6),
-      m_statSortDesc(true), m_statSpanMs(0), m_statsDirty(true), m_showPost(false), m_showProbe(false),
-      m_followLog(true), m_logDirty(true), m_queueAtQpc(0), m_queueDirty(true), m_postSortCol(2), m_postSortDesc(true), m_postsDirty(true),
-      m_hotDirty(true)
+    : m_dpi(96), m_curTab(TAB_MSG), m_tick(0), m_exitHandled(false), m_selOn(false), m_selFrom(0),
+      m_pendingSection(-1), m_rateTick(0), m_statSortCol(3), m_statSortDesc(true), m_statsDirty(true),
+      m_postSortCol(2), m_postSortDesc(true), m_postsDirty(true)
 {
+    ZeroMemory(&m_sel, sizeof(m_sel));
 }
 
 CMainFrame::~CMainFrame()
@@ -151,15 +126,12 @@ int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
     m_graph.SetMonitor(&m_mon);
     if (!m_tab.Create(WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | TCS_TABS | TCS_FOCUSNEVER, r, this, IDC_TAB)) return -1;
     m_tab.SetFont(&m_font);
-    m_tab.InsertItem(TAB_STATS, L"메시지별 집계");
-    m_tab.InsertItem(TAB_QUEUE, L"큐 내용");
-    m_tab.InsertItem(TAB_LOG, L"메시지 로그");
-    m_tab.InsertItem(TAB_POST, L"송신자");
-    m_tab.InsertItem(TAB_HOT, L"지연 지점");
+    m_tab.InsertItem(TAB_MSG, L"메시지 (무엇이 쌓이는가)");
+    m_tab.InsertItem(TAB_POST, L"송신자 (어디서 보내는가)");
     CreateLists();
 
     SetWindowPos(NULL, 0, 0, Dpi(1200), Dpi(800), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-    ShowTab(TAB_STATS);
+    ShowTab(TAB_MSG);
     Layout();
     UpdateTitle();
     UpdateInfo();
@@ -180,7 +152,6 @@ void CMainFrame::BuildMenu()
     file.AppendMenu(MF_SEPARATOR);
     file.AppendMenu(MF_STRING, ID_FILE_OPENLOG, L"기록 파일 열기(&O)...");
     file.AppendMenu(MF_STRING, ID_FILE_SAVELOG, L"현재 기록 저장(&S)...");
-    file.AppendMenu(MF_STRING, ID_FILE_OPENCAPDIR, L"자동 기록 폴더 열기(&F)");
     file.AppendMenu(MF_SEPARATOR);
     file.AppendMenu(MF_STRING, ID_FILE_QUIT, L"끝내기(&X)");
     bar.AppendMenu(MF_POPUP, (UINT_PTR)file.Detach(), L"파일(&F)");
@@ -189,6 +160,7 @@ void CMainFrame::BuildMenu()
     view.CreatePopupMenu();
     view.AppendMenu(MF_STRING, ID_VIEW_PAUSE, L"수집 일시정지(&P)");
     view.AppendMenu(MF_STRING, ID_VIEW_CLEAR, L"집계 초기화(&C)");
+    view.AppendMenu(MF_STRING, ID_VIEW_ALLSECTIONS, L"구간 선택 해제 - 전체 보기(&A)");
     view.AppendMenu(MF_SEPARATOR);
     view.AppendMenu(MF_STRING, ID_VIEW_RANGE_30, L"그래프 범위: 30초");
     view.AppendMenu(MF_STRING, ID_VIEW_RANGE_60, L"그래프 범위: 1분");
@@ -197,29 +169,11 @@ void CMainFrame::BuildMenu()
     view.AppendMenu(MF_STRING, ID_VIEW_RANGE_ALL, L"그래프 범위: 전체 (최대 1시간)");
     bar.AppendMenu(MF_POPUP, (UINT_PTR)view.Detach(), L"보기(&V)");
 
-    CMenu log;
-    log.CreatePopupMenu();
-    log.AppendMenu(MF_STRING, ID_VIEW_AUTOSCROLL, L"실시간 갱신 (끄면 현재 내용에 고정)(&R)");
-    log.AppendMenu(MF_SEPARATOR);
-    log.AppendMenu(MF_STRING, ID_LOG_ONLYOVER, L"임계 초과만 보기(&T)");
-    log.AppendMenu(MF_STRING, ID_LOG_FILTERMSG, L"집계에서 선택한 메시지만 보기(&M)");
-    log.AppendMenu(MF_STRING, ID_LOG_FILTERCLEAR, L"필터 해제(&C)");
-    log.AppendMenu(MF_SEPARATOR);
-    log.AppendMenu(MF_STRING, ID_LOG_SHOWPOST, L"Post 호출 표시(&P)");
-    log.AppendMenu(MF_STRING, ID_LOG_SHOWPROBE, L"프로브 표시(&B)");
-    bar.AppendMenu(MF_POPUP, (UINT_PTR)log.Detach(), L"로그(&L)");
-
     CMenu opt;
     opt.CreatePopupMenu();
-    opt.AppendMenu(MF_STRING, ID_OPT_SAMPLE, L"오래 걸리는 처리의 호출 스택 채집(&K)");
     opt.AppendMenu(MF_STRING, ID_OPT_POSTTRACE, L"PostMessage 송신자 추적(&P)");
-    opt.AppendMenu(MF_STRING, ID_OPT_AUTOCAPTURE, L"임계 초과 시 자동 기록(&A)");
     opt.AppendMenu(MF_SEPARATOR);
-    // 아래 둘은 대상의 메시지 하나하나에 커널을 거치는 훅이 걸려 대상이 느려진다. 필요할 때만 켠다.
-    opt.AppendMenu(MF_STRING, ID_OPT_SENT, L"Sent 메시지 하나씩 측정 - 대상이 느려짐(&S)");
-    opt.AppendMenu(MF_STRING, ID_OPT_SYSLOOPS, L"시스템 내부 루프(메뉴, 창 이동)의 메시지도 기록 - 대상이 느려짐(&L)");
-    opt.AppendMenu(MF_SEPARATOR);
-    opt.AppendMenu(MF_STRING, ID_OPT_SETTINGS, L"설정(&E)...");
+    opt.AppendMenu(MF_STRING, ID_OPT_SETTINGS, L"설정 (임계값, 구간 표시 메시지)(&E)...");
     bar.AppendMenu(MF_POPUP, (UINT_PTR)opt.Detach(), L"옵션(&O)");
 
     SetMenu(&bar);
@@ -232,44 +186,16 @@ void CMainFrame::CreateLists()
     const DWORD ex = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP;
     CRect r(0, 0, 10, 10);
 
-
     m_listStats.Create(style, r, this, IDC_LIST_STATS);
     m_listStats.SetExtendedStyle(ex);
     m_listStats.SetFont(&m_font);
-    m_listStats.InsertColumn(0, L"종류", LVCFMT_LEFT, Dpi(70));
-    m_listStats.InsertColumn(1, L"메시지", LVCFMT_LEFT, Dpi(260));
-    m_listStats.InsertColumn(2, L"건수", LVCFMT_RIGHT, Dpi(90));
-    m_listStats.InsertColumn(3, L"초당", LVCFMT_RIGHT, Dpi(80));
-    m_listStats.InsertColumn(4, L"평균 처리(ms)", LVCFMT_RIGHT, Dpi(100));
-    m_listStats.InsertColumn(5, L"최대 처리(ms)", LVCFMT_RIGHT, Dpi(100));
-    m_listStats.InsertColumn(6, L"누적 처리(ms)", LVCFMT_RIGHT, Dpi(110));
-    m_listStats.InsertColumn(7, L"점유율(%)", LVCFMT_RIGHT, Dpi(80));
-    m_listStats.InsertColumn(8, L"평균 대기(ms)", LVCFMT_RIGHT, Dpi(100));
-    m_listStats.InsertColumn(9, L"최대 대기(ms)", LVCFMT_RIGHT, Dpi(100));
-    m_listStats.InsertColumn(10, L"임계 초과", LVCFMT_RIGHT, Dpi(80));
-
-    m_listLog.Create(style, r, this, IDC_LIST_LOG);
-    m_listLog.SetExtendedStyle(ex);
-    m_listLog.SetFont(&m_font);
-    m_listLog.InsertColumn(0, L"시각", LVCFMT_LEFT, Dpi(100));
-    m_listLog.InsertColumn(1, L"종류", LVCFMT_LEFT, Dpi(70));
-    m_listLog.InsertColumn(2, L"메시지", LVCFMT_LEFT, Dpi(240));
-    m_listLog.InsertColumn(3, L"창", LVCFMT_LEFT, Dpi(80));
-    m_listLog.InsertColumn(4, L"wParam", LVCFMT_LEFT, Dpi(100));
-    m_listLog.InsertColumn(5, L"lParam", LVCFMT_LEFT, Dpi(100));
-    m_listLog.InsertColumn(6, L"대기(ms)", LVCFMT_RIGHT, Dpi(80));
-    m_listLog.InsertColumn(7, L"처리(ms)", LVCFMT_RIGHT, Dpi(80));
-    m_listLog.InsertColumn(8, L"비고", LVCFMT_LEFT, Dpi(320));
-
-    m_listQueue.Create(style, r, this, IDC_LIST_QUEUE);
-    m_listQueue.SetExtendedStyle(ex);
-    m_listQueue.SetFont(&m_font);
-    m_listQueue.InsertColumn(0, L"메시지", LVCFMT_LEFT, Dpi(360));
-    m_listQueue.InsertColumn(1, L"지금 (추정)", LVCFMT_RIGHT, Dpi(120));
-    m_listQueue.InsertColumn(2, L"비율(%)", LVCFMT_RIGHT, Dpi(70));
-    m_listQueue.InsertColumn(3, L"과거 시점의 건수", LVCFMT_RIGHT, Dpi(120));
-    m_listQueue.InsertColumn(4, L"가장 오래 기다린 것(ms)", LVCFMT_RIGHT, Dpi(160));
-    m_listQueue.InsertColumn(5, L"과거 시점", LVCFMT_LEFT, Dpi(260));
+    m_listStats.InsertColumn(0, L"메시지", LVCFMT_LEFT, Dpi(330));
+    m_listStats.InsertColumn(1, L"처리한 건수", LVCFMT_RIGHT, Dpi(110));
+    m_listStats.InsertColumn(2, L"초당", LVCFMT_RIGHT, Dpi(90));
+    m_listStats.InsertColumn(3, L"큐에 쌓인 수", LVCFMT_RIGHT, Dpi(120));
+    m_listStats.InsertColumn(4, L"평균 처리(ms)", LVCFMT_RIGHT, Dpi(110));
+    m_listStats.InsertColumn(5, L"최대 처리(ms)", LVCFMT_RIGHT, Dpi(110));
+    m_listStats.InsertColumn(6, L"최대 대기(ms)", LVCFMT_RIGHT, Dpi(110));
 
     m_listPost.Create(style, r, this, IDC_LIST_POST);
     m_listPost.SetExtendedStyle(ex);
@@ -279,19 +205,9 @@ void CMainFrame::CreateLists()
     m_listPost.InsertColumn(2, L"건수", LVCFMT_RIGHT, Dpi(90));
     m_listPost.InsertColumn(3, L"실패", LVCFMT_RIGHT, Dpi(70));
     m_listPost.InsertColumn(4, L"한도 초과", LVCFMT_RIGHT, Dpi(80));
-    m_listPost.InsertColumn(5, L"호출 위치", LVCFMT_LEFT, Dpi(330));
+    m_listPost.InsertColumn(5, L"호출 위치 (두 번 누르면 호출 스택과 소스)", LVCFMT_LEFT, Dpi(330));
     m_listPost.InsertColumn(6, L"상위 호출 1", LVCFMT_LEFT, Dpi(300));
     m_listPost.InsertColumn(7, L"상위 호출 2", LVCFMT_LEFT, Dpi(300));
-
-    m_listHot.Create(style, r, this, IDC_LIST_HOT);
-    m_listHot.SetExtendedStyle(ex);
-    m_listHot.SetFont(&m_font);
-    m_listHot.InsertColumn(0, L"표본 수", LVCFMT_RIGHT, Dpi(80));
-    m_listHot.InsertColumn(1, L"비율(%)", LVCFMT_RIGHT, Dpi(70));
-    m_listHot.InsertColumn(2, L"붙잡혀 있던 곳 (함수)", LVCFMT_LEFT, Dpi(420));
-    m_listHot.InsertColumn(3, L"파일", LVCFMT_LEFT, Dpi(200));
-    m_listHot.InsertColumn(4, L"줄", LVCFMT_RIGHT, Dpi(60));
-    m_listHot.InsertColumn(5, L"마지막 시각", LVCFMT_LEFT, Dpi(110));
 }
 
 void CMainFrame::Layout()
@@ -323,10 +239,7 @@ void CMainFrame::Layout()
     int listH = rc.Height() - y;
     if (listH < 0) listH = 0;
     m_listStats.MoveWindow(0, y, rc.Width(), listH);
-    m_listLog.MoveWindow(0, y, rc.Width(), listH);
     m_listPost.MoveWindow(0, y, rc.Width(), listH);
-    m_listQueue.MoveWindow(0, y, rc.Width(), listH);
-    m_listHot.MoveWindow(0, y, rc.Width(), listH);
 }
 
 void CMainFrame::OnSize(UINT nType, int cx, int cy)
@@ -370,18 +283,12 @@ void CMainFrame::LoadConfig()
     const wchar_t* sec = L"Settings";
     m_cfg.thrWaitMs = (uint32_t)app->GetProfileInt(sec, L"ThrWaitMs", 200);
     m_cfg.thrDurMs = (double)app->GetProfileInt(sec, L"ThrDurUs", 50000) / 1000.0;
-    m_cfg.probeIntervalMs = (int)app->GetProfileInt(sec, L"ProbeMs", 200);
-    m_cfg.autoCapture = app->GetProfileInt(sec, L"AutoCapture", 1) != 0;
-    m_cfg.preSec = (int)app->GetProfileInt(sec, L"PreSec", 5);
-    m_cfg.postSec = (int)app->GetProfileInt(sec, L"PostSec", 3);
-    // 예전 버전은 Sent 측정이 기본으로 켜져 있었다(값 이름 "Sent"). 부담이 커서 기본을 끔으로 바꾸면서 이름도 바꿨다.
-    m_cfg.opt.sent = app->GetProfileInt(sec, L"SentHook", 0) != 0;
-    m_cfg.opt.sysLoops = app->GetProfileInt(sec, L"SysLoops", 0) != 0;
-    m_cfg.sampleStacks = app->GetProfileInt(sec, L"SampleStacks", 1) != 0;
-    m_cfg.opt.postTrace = app->GetProfileInt(sec, L"PostTrace", 0) != 0;
-    m_cfg.captureDir = (LPCWSTR)app->GetProfileString(sec, L"CaptureDir", L"");
+    // 송신자 추적은 기본으로 켠다. 예전 버전은 기본이 끔이었고 그 값을 "PostTrace"에 적어 두었으므로 이름을 바꿨다.
+    m_cfg.opt.postTrace = app->GetProfileInt(sec, L"SenderTrace", 1) != 0;
+    m_cfg.opt.markMsg = (uint32_t)app->GetProfileInt(sec, L"MarkMsg", 0);
     if (m_cfg.thrWaitMs == 0) m_cfg.thrWaitMs = 200;
     if (m_cfg.thrDurMs <= 0) m_cfg.thrDurMs = 50.0;
+    if (m_cfg.opt.markMsg > 0xFFFF) m_cfg.opt.markMsg = 0;
 }
 
 void CMainFrame::SaveConfig()
@@ -390,24 +297,15 @@ void CMainFrame::SaveConfig()
     const wchar_t* sec = L"Settings";
     app->WriteProfileInt(sec, L"ThrWaitMs", (int)m_cfg.thrWaitMs);
     app->WriteProfileInt(sec, L"ThrDurUs", (int)(m_cfg.thrDurMs * 1000.0));
-    app->WriteProfileInt(sec, L"ProbeMs", m_cfg.probeIntervalMs);
-    app->WriteProfileInt(sec, L"AutoCapture", m_cfg.autoCapture ? 1 : 0);
-    app->WriteProfileInt(sec, L"PreSec", m_cfg.preSec);
-    app->WriteProfileInt(sec, L"PostSec", m_cfg.postSec);
-    app->WriteProfileInt(sec, L"SentHook", m_cfg.opt.sent ? 1 : 0);
-    app->WriteProfileInt(sec, L"SysLoops", m_cfg.opt.sysLoops ? 1 : 0);
-    app->WriteProfileInt(sec, L"SampleStacks", m_cfg.sampleStacks ? 1 : 0);
-    app->WriteProfileInt(sec, L"PostTrace", m_cfg.opt.postTrace ? 1 : 0);
-    app->WriteProfileString(sec, L"CaptureDir", m_cfg.captureDir.c_str());
+    app->WriteProfileInt(sec, L"SenderTrace", m_cfg.opt.postTrace ? 1 : 0);
+    app->WriteProfileInt(sec, L"MarkMsg", (int)m_cfg.opt.markMsg);
 }
 
 void CMainFrame::ApplyConfig()
 {
     m_mon.ApplyConfig(m_cfg);
     SaveConfig();
-    m_logDirty = true;
-    m_statsDirty = true;
-    m_graph.Refresh();
+    RefreshAll(true);  // 구간 표시 메시지가 바뀌면 구간도 다시 나뉜다
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -420,11 +318,14 @@ void CMainFrame::HandleCommandLine()
     } else if (__argc >= 2 && __wargv[1][0] != L'/') {
         OpenLog(__wargv[1]);
     }
-    // "/tab N": 처음에 보여 줄 탭 (0 집계, 1 큐 내용, 2 로그, 3 송신자, 4 지연 지점)
+    // "/tab N": 처음에 보여 줄 탭 (0 메시지, 1 송신자).  "/section N": 번호가 N인 구간이 끝나면 그 구간을 고른다.
     for (int i = 1; i + 1 < __argc; i++) {
-        if (_wcsicmp(__wargv[i], L"/tab") != 0) continue;
-        int n = _wtoi(__wargv[i + 1]);
-        if (n >= 0 && n < m_tab.GetItemCount()) SelectTab(n);
+        if (_wcsicmp(__wargv[i], L"/tab") == 0) {
+            int n = _wtoi(__wargv[i + 1]);
+            if (n >= 0 && n < m_tab.GetItemCount()) SelectTab(n);
+        } else if (_wcsicmp(__wargv[i], L"/section") == 0) {
+            m_pendingSection = _wtoi(__wargv[i + 1]);
+        }
     }
 }
 
@@ -469,12 +370,10 @@ void CMainFrame::AttachTo(DWORD pid, DWORD tid)
         ok = m_mon.Start(pid, tid, m_cfg, err);
     }
     m_logPath.clear();
-    m_lastCapture.clear();
     m_exitHandled = false;
     m_rates.clear();
     m_rateTick = 0;
-    m_followLog = true;
-    m_queueAtQpc = 0;
+    ClearSelection();
     if (m_sourceWnd.GetSafeHwnd()) m_sourceWnd.ShowWindow(SW_HIDE);  // 이전 대상의 주소를 보고 있다
     m_graph.ResetView();
     if (m_graph.RangeSec() == 0) m_graph.SetRangeSec(60);
@@ -504,18 +403,20 @@ void CMainFrame::OpenLog(const std::wstring& path)
     bool ok;
     {
         CWaitCursor wait;
+        m_mon.ApplyConfig(m_cfg);  // 기록에 구간 표시가 없으면 지금 설정한 메시지로 구간을 나눈다
         ok = m_mon.LoadFile(path, err);
     }
     if (!ok) {
         AfxMessageBox(err.c_str(), MB_ICONERROR);
         return;
     }
+    // 기록할 때 쓰던 값을 따른다.
     m_cfg.thrWaitMs = m_mon.Config().thrWaitMs;
     m_cfg.thrDurMs = m_mon.Config().thrDurMs;
+    if (m_mon.Data().MarkMsg() != 0) m_cfg.opt.markMsg = m_mon.Data().MarkMsg();
     m_logPath = path;
     m_rates.clear();
-    m_followLog = false;
-    m_queueAtQpc = 0;
+    ClearSelection();
     if (m_sourceWnd.GetSafeHwnd()) m_sourceWnd.ShowWindow(SW_HIDE);
     m_graph.ResetView();
     m_graph.SetRangeSec(0);
@@ -545,20 +446,13 @@ void CMainFrame::OnFileSaveLog()
     if (!ok) AfxMessageBox(err.c_str(), MB_ICONERROR);
 }
 
-void CMainFrame::OnFileOpenCapDir()
-{
-    std::wstring dir = m_cfg.captureDir.empty() ? ExeDir() + L"captures" : m_cfg.captureDir;
-    ::CreateDirectoryW(dir.c_str(), NULL);
-    ::ShellExecuteW(m_hWnd, L"open", dir.c_str(), NULL, NULL, SW_SHOWNORMAL);
-}
-
 void CMainFrame::OnFileQuit()
 {
     PostMessage(WM_CLOSE);
 }
 
 // ---------------------------------------------------------------------------------------------
-// 보기 / 로그 / 옵션 명령
+// 보기 / 옵션 명령
 // ---------------------------------------------------------------------------------------------
 bool CMainFrame::IsLive()
 {
@@ -582,45 +476,15 @@ void CMainFrame::OnViewClear()
     RefreshAll(true);
 }
 
-void CMainFrame::OnViewFollow()
+void CMainFrame::OnViewAllSections()
 {
-    m_followLog = !m_followLog;
-    m_logDirty = true;
-    if (m_followLog) m_queueAtQpc = 0;
-    m_queueDirty = true;
-    RefreshLog(true, !m_followLog);
+    ClearSelection();
+    RefreshAll(true);
 }
 
 void CMainFrame::OnViewRange(UINT id)
 {
     m_graph.SetRangeSec(RangeSecOf(id));
-}
-
-void CMainFrame::OnLogOnlyOver()
-{
-    m_filter.onlyOver = !m_filter.onlyOver;
-    RefreshLog(true, !m_followLog);
-}
-
-void CMainFrame::OnLogShowPost()
-{
-    m_showPost = !m_showPost;
-    RefreshLog(true, !m_followLog);
-}
-
-void CMainFrame::OnLogShowProbe()
-{
-    m_showProbe = !m_showProbe;
-    RefreshLog(true, !m_followLog);
-}
-
-void CMainFrame::SetMessageFilter(uint32_t message)
-{
-    m_filter.byMessage = true;
-    m_filter.message = message;
-    m_tab.SetCurSel(TAB_LOG);
-    ShowTab(TAB_LOG);
-    RefreshLog(true, !m_followLog);
 }
 
 void CMainFrame::SelectTab(int tab)
@@ -630,48 +494,9 @@ void CMainFrame::SelectTab(int tab)
     RefreshCurrentTab(true);
 }
 
-void CMainFrame::OnLogFilterMsg()
-{
-    int sel = m_listStats.GetNextItem(-1, LVNI_SELECTED);
-    if (sel < 0 || (size_t)sel >= m_stats.size()) return;
-    if (m_stats[sel].st.type == MQM_REC_GAP) return;
-    SetMessageFilter(m_stats[sel].st.message);
-}
-
-void CMainFrame::OnLogFilterClear()
-{
-    m_filter.byMessage = false;
-    m_filter.onlyOver = false;
-    RefreshLog(true, !m_followLog);
-}
-
-void CMainFrame::OnOptSent()
-{
-    m_cfg.opt.sent = !m_cfg.opt.sent;
-    ApplyConfig();
-}
-
 void CMainFrame::OnOptPostTrace()
 {
     m_cfg.opt.postTrace = !m_cfg.opt.postTrace;
-    ApplyConfig();
-}
-
-void CMainFrame::OnOptSysLoops()
-{
-    m_cfg.opt.sysLoops = !m_cfg.opt.sysLoops;
-    ApplyConfig();
-}
-
-void CMainFrame::OnOptSample()
-{
-    m_cfg.sampleStacks = !m_cfg.sampleStacks;
-    ApplyConfig();
-}
-
-void CMainFrame::OnOptAutoCapture()
-{
-    m_cfg.autoCapture = !m_cfg.autoCapture;
     ApplyConfig();
 }
 
@@ -690,24 +515,62 @@ void CMainFrame::OnUpdatePause(CCmdUI* pCmdUI)
     pCmdUI->Enable(m_mon.IsRunning());
     pCmdUI->SetCheck(m_mon.IsRunning() && m_mon.GetStatus().paused);
 }
-void CMainFrame::OnUpdateFollow(CCmdUI* pCmdUI) { pCmdUI->SetCheck(m_followLog); }
+void CMainFrame::OnUpdateAllSections(CCmdUI* pCmdUI) { pCmdUI->Enable(m_selOn); }
 void CMainFrame::OnUpdateRange(CCmdUI* pCmdUI)
 {
     pCmdUI->SetRadio(RangeSecOf(pCmdUI->m_nID) == m_graph.RangeSec());
 }
-void CMainFrame::OnUpdateOnlyOver(CCmdUI* pCmdUI) { pCmdUI->SetCheck(m_filter.onlyOver); }
-void CMainFrame::OnUpdateShowPost(CCmdUI* pCmdUI) { pCmdUI->SetCheck(m_showPost); }
-void CMainFrame::OnUpdateShowProbe(CCmdUI* pCmdUI) { pCmdUI->SetCheck(m_showProbe); }
-void CMainFrame::OnUpdateFilterMsg(CCmdUI* pCmdUI)
-{
-    pCmdUI->Enable(m_listStats.GetSafeHwnd() && m_listStats.GetNextItem(-1, LVNI_SELECTED) >= 0);
-}
-void CMainFrame::OnUpdateFilterClear(CCmdUI* pCmdUI) { pCmdUI->Enable(m_filter.byMessage || m_filter.onlyOver); }
-void CMainFrame::OnUpdateOptSent(CCmdUI* pCmdUI) { pCmdUI->SetCheck(m_cfg.opt.sent); }
 void CMainFrame::OnUpdateOptPostTrace(CCmdUI* pCmdUI) { pCmdUI->SetCheck(m_cfg.opt.postTrace); }
-void CMainFrame::OnUpdateOptAutoCapture(CCmdUI* pCmdUI) { pCmdUI->SetCheck(m_cfg.autoCapture); }
-void CMainFrame::OnUpdateOptSysLoops(CCmdUI* pCmdUI) { pCmdUI->SetCheck(m_cfg.opt.sysLoops); }
-void CMainFrame::OnUpdateOptSample(CCmdUI* pCmdUI) { pCmdUI->SetCheck(m_cfg.sampleStacks); }
+
+// ---------------------------------------------------------------------------------------------
+// 구간 선택
+// ---------------------------------------------------------------------------------------------
+void CMainFrame::ClearSelection()
+{
+    m_selOn = false;
+    m_selFrom = 0;
+    m_graph.SetSelection(false, 0);
+    m_statsDirty = true;
+    m_postsDirty = true;
+}
+
+bool CMainFrame::ResolveSelection()
+{
+    if (!m_selOn) return false;
+    std::vector<Section> secs;
+    m_mon.Data().GetSections(secs);
+    for (size_t i = 0; i < secs.size(); i++) {
+        if (secs[i].from == m_selFrom) {
+            m_sel = secs[i];
+            return true;
+        }
+    }
+    ClearSelection();  // 구간 표시 메시지를 바꿨거나 새로 연결해서 그 구간이 없어졌다
+    return false;
+}
+
+// 그래프를 눌렀다: 그 시각이 들어 있는 구간만 집계한다. 고른 구간을 다시 누르면 전체로 돌아간다.
+LRESULT CMainFrame::OnGraphClick(WPARAM, LPARAM)
+{
+    const uint64_t qpc = m_graph.LastHitQpc();
+    if (qpc == 0) return 0;
+    std::vector<Section> secs;
+    m_mon.Data().GetSections(secs);
+    for (size_t i = 0; i < secs.size(); i++) {
+        if (qpc < secs[i].from || qpc >= secs[i].to) continue;
+        if (m_selOn && m_selFrom == secs[i].from) {
+            ClearSelection();
+        } else {
+            m_selOn = true;
+            m_selFrom = secs[i].from;
+            m_graph.SetSelection(true, m_selFrom);
+        }
+        m_pendingSection = -1;
+        RefreshAll(true);
+        break;
+    }
+    return 0;
+}
 
 // ---------------------------------------------------------------------------------------------
 // 상태 표시
@@ -746,8 +609,6 @@ void CMainFrame::UpdateInfo()
     std::wstring line1 = Fmt(L"%ls   |   꺼낸 메시지 %ls   최대 대기 %u ms   최대 처리 %ls ms   임계 초과 %ls건",
                              state.c_str(), FmtCount(t.msgCount).c_str(), t.maxWaitMs,
                              FmtMs(an.TicksToMs(t.maxDur)).c_str(), FmtCount(t.overCount).c_str());
-    uint64_t samples = an.SampleSeq();
-    if (samples) line1 += Fmt(L"   스택 표본 %ls개", FmtCount(samples).c_str());
     if (t.lost) line1 += Fmt(L"   유실 %ls건", FmtCount(t.lost).c_str());
     if (t.postFail)
         line1 += Fmt(L"   post 실패 %ls건 (한도 초과 %ls건)", FmtCount(t.postFail).c_str(), FmtCount(t.postQuota).c_str());
@@ -763,34 +624,35 @@ void CMainFrame::UpdateInfo()
             bool liveExact = false;
             if (an.GetLiveQueue(liveTotal, liveExact))
                 line2 = Fmt(L"지금 큐에 %ls건%ls (추정)", FmtCount((uint64_t)liveTotal).c_str(), liveExact ? L"" : L" 이상");
-            if (t.lastDepth >= 0) {
-                // 깊이는 "그 메시지를 보낸 시점" 기준이라 큐가 밀릴수록 늦게 알게 된다.
-                uint64_t now = QpcNow();
-                double ageMs = now > t.lastDepthQpc ? an.TicksToMs(now - t.lastDepthQpc) : 0.0;
-                if (!line2.empty()) line2 += L"   |   ";
-                if (line2.empty() || ageMs >= 500.0) {
-                    line2 += Fmt(L"큐 깊이 %ls건", FmtCount((uint64_t)t.lastDepth).c_str());
-                    if (ageMs >= 500.0) line2 += Fmt(L" (%.1f초 전 기준)", ageMs / 1000.0);
-                    line2 += L", ";
-                }
-                line2 += Fmt(L"최대 %ls건", FmtCount((uint64_t)(t.maxDepth > 0 ? t.maxDepth : 0)).c_str());
-                if (st.probePending && st.probePendingMs > 500.0)
-                    line2 += Fmt(L"   |   큐 지연 %.1f초 이상", st.probePendingMs / 1000.0);
-            } else if (line2.empty()) {
-                line2 = m_cfg.probeIntervalMs > 0 ? L"큐 깊이 측정 중" : L"큐 깊이 프로브 꺼짐";
+            if (t.maxDepth > 0) {
+                if (!line2.empty()) line2 += L", ";
+                line2 += Fmt(L"최대 %ls건", FmtCount((uint64_t)t.maxDepth).c_str());
             }
+            if (st.probePending && st.probePendingMs > 500.0)
+                line2 += Fmt(L"   |   큐 지연 %.1f초 이상", st.probePendingMs / 1000.0);
         }
         if (st.curActive && st.curElapsedMs >= 100.0)
             line2 += Fmt(L"   |   처리 중: %ls %.0f ms째", MsgName(st.curMessage).c_str(), st.curElapsedMs);
-        if (st.getMsgHook || m_cfg.opt.sent) line2 += L"   |   부담 큰 훅 사용 중";
+        if (!m_cfg.opt.postTrace) line2 += L"   |   송신자 추적 꺼짐 (옵션에서 켜면 송신자 탭이 채워짐)";
     } else if (t.maxDepth >= 0) {
         line2 = Fmt(L"최대 큐 깊이 %ls건", FmtCount((uint64_t)t.maxDepth).c_str());
     }
-    if (m_filter.byMessage) line2 += L"   |   로그 필터: " + MsgName(m_filter.message);
-    if (m_filter.onlyOver) line2 += L"   |   로그: 임계 초과만";
-    if (!m_followLog && st.running) line2 += L"   |   로그 고정됨 (로그 > 실시간 갱신으로 해제)";
-    if (st.captureCount > 0)
-        line2 += Fmt(L"   |   자동 기록 %d개 (최근: %ls)", st.captureCount, BaseName(m_lastCapture).c_str());
+    // 구간
+    if (ResolveSelection()) {
+        std::wstring range = m_sel.marked ? ShortTime(an.WallTime(m_sel.from)) : std::wstring(L"처음");
+        range += L" ~ ";
+        range += m_sel.to == kOpenEnd ? std::wstring(L"지금") : ShortTime(an.WallTime(m_sel.to));
+        if (!line2.empty()) line2 += L"   |   ";
+        line2 += Fmt(L"[%ls만 집계 중: %ls] 그래프에서 다시 누르면 전체", SectionName(m_sel).c_str(), range.c_str());
+    } else if (m_cfg.opt.markMsg != 0 && (st.running || st.offline)) {
+        std::vector<Section> secs;
+        an.GetSections(secs);
+        if (!line2.empty()) line2 += L"   |   ";
+        if (secs.empty())
+            line2 += Fmt(L"구간 표시 %ls: 아직 없음", MsgName(m_cfg.opt.markMsg).c_str());
+        else
+            line2 += Fmt(L"구간 표시 %u개 - 그래프에서 구간을 누르면 그 구간만 집계", (unsigned)secs.size() - 1);
+    }
 
     CString text((line1 + L"\n" + line2).c_str());
     if (text != m_infoText) {
@@ -809,73 +671,137 @@ void CMainFrame::SortStats()
     std::sort(m_stats.begin(), m_stats.end(), [col, desc](const StatRow& a, const StatRow& b) {
         double ka = 0, kb = 0;
         switch (col) {
-        case 0: ka = a.st.type; kb = b.st.type; break;
-        case 1: ka = a.st.message; kb = b.st.message; break;
-        case 2: ka = (double)a.st.count; kb = (double)b.st.count; break;
-        case 3: ka = a.rate; kb = b.rate; break;
-        case 4: ka = (double)a.st.sumDur / (double)a.st.count; kb = (double)b.st.sumDur / (double)b.st.count; break;
+        case 0: ka = a.st.message; kb = b.st.message; break;
+        case 1: ka = (double)a.st.count; kb = (double)b.st.count; break;
+        case 2: ka = a.rate; kb = b.rate; break;
+        case 3: ka = (double)a.queued; kb = (double)b.queued; break;
+        case 4:
+            ka = a.st.count ? (double)a.st.sumDur / (double)a.st.count : 0.0;
+            kb = b.st.count ? (double)b.st.sumDur / (double)b.st.count : 0.0;
+            break;
         case 5: ka = (double)a.st.maxDur; kb = (double)b.st.maxDur; break;
-        case 6:
-        case 7: ka = (double)a.st.sumDur; kb = (double)b.st.sumDur; break;
-        case 8: ka = (double)a.st.sumWait / (double)a.st.count; kb = (double)b.st.sumWait / (double)b.st.count; break;
-        case 9: ka = a.st.maxWait; kb = b.st.maxWait; break;
-        case 10: ka = (double)a.st.over; kb = (double)b.st.over; break;
+        case 6: ka = a.st.maxWait; kb = b.st.maxWait; break;
         }
         if (ka != kb) return desc ? ka > kb : ka < kb;
+        if (a.st.count != b.st.count) return a.st.count > b.st.count;
         if (a.st.message != b.st.message) return a.st.message < b.st.message;
         return a.st.type < b.st.type;
     });
 }
 
+// 메시지 탭: 메시지마다 처리한 집계와 큐에 쌓여 있는 수를 한 줄에 보여 준다.
+// 구간을 골랐으면 그 구간에 처리한 것과 구간이 끝날 때 큐에 있던 수로 바꾼다.
 void CMainFrame::RefreshStats(bool force)
 {
     if (!m_listStats.GetSafeHwnd()) return;
-    bool live = IsLive();
+    const bool live = IsLive();
     if (!force && !live && !m_statsDirty) return;
+    Analyzer& an = m_mon.Data();
+    const bool sel = ResolveSelection();
+    const bool closed = sel && m_sel.to != kOpenEnd;
+    // 끝난 구간의 값은 거의 바뀌지 않는다. 기록 전체를 훑어 세므로 가끔만 다시 센다.
+    if (closed && !force && !m_statsDirty && m_tick % 8 != 0) return;
     m_statsDirty = false;
 
     // 선택한 행을 기억해 두었다가 정렬 뒤에 다시 선택한다.
     uint64_t selKey = 0;
     bool hadSel = false;
-    int sel = m_listStats.GetNextItem(-1, LVNI_SELECTED);
-    if (sel >= 0 && (size_t)sel < m_stats.size()) {
-        selKey = StatKey(m_stats[sel].st);
+    int selRow = m_listStats.GetNextItem(-1, LVNI_SELECTED);
+    if (selRow >= 0 && (size_t)selRow < m_stats.size()) {
+        selKey = StatKey(m_stats[selRow].st);
         hadSel = true;
     }
 
     std::vector<MsgStat> v;
-    Analyzer& an = m_mon.Data();
-    an.GetStats(v);
+    QueueSnapshot q;
     Totals t = an.GetTotals();
-    m_statSpanMs = t.lastQpc > t.firstQpc ? an.TicksToMs(t.lastQpc - t.firstQpc) : 0.0;
+    double spanMs;
+    if (sel) {
+        an.GetStatsIn(m_sel.from, m_sel.to, v);
+        an.GetQueueSnapshot(closed ? m_sel.to : 0, q);
+        uint64_t from = m_sel.from > t.firstQpc ? m_sel.from : t.firstQpc;
+        uint64_t to = closed ? m_sel.to : (live ? QpcNow() : t.lastQpc);
+        spanMs = to > from ? an.TicksToMs(to - from) : 0.0;
+    } else {
+        an.GetStats(v);
+        an.GetQueueSnapshot(0, q);
+        spanMs = t.lastQpc > t.firstQpc ? an.TicksToMs(t.lastQpc - t.firstQpc) : 0.0;
+    }
+    // 큐에 쌓인 수: 지금(또는 기록의 끝)은 대상이 센 post 수로 추정한 값, 지나간 시각은 꺼낸 기록으로 되짚은 값.
+    const bool useLive = !closed && q.liveKnown;
+    const bool queueKnown = useLive || q.atQpc != 0;
+
+    std::map<uint64_t, StatRow> rows;
+    for (size_t i = 0; i < v.size(); i++) {
+        StatRow& r = rows[StatKey(v[i])];
+        r.st = v[i];
+        r.rate = 0;
+        r.queued = 0;
+        r.queuedKnown = v[i].type == MQM_REC_MSG && queueKnown;
+    }
+    for (size_t i = 0; i < q.items.size(); i++) {
+        const QueueItem& it = q.items[i];
+        int64_t n = useLive ? it.liveCount : (int64_t)it.count;
+        if (n <= 0) continue;
+        MsgStat key;
+        ZeroMemory(&key, sizeof(key));
+        key.type = MQM_REC_MSG;
+        key.message = it.message;
+        std::map<uint64_t, StatRow>::iterator f = rows.find(StatKey(key));
+        if (f == rows.end()) {
+            // 큐에 쌓여 있지만 아직 하나도 꺼내지 않은 메시지
+            StatRow r;
+            r.st = key;
+            r.rate = 0;
+            f = rows.insert(std::make_pair(StatKey(key), r)).first;
+        }
+        f->second.queued = n;
+        f->second.queuedKnown = true;
+    }
 
     DWORD now = GetTickCount();
     double dt = m_rateTick ? (double)(now - m_rateTick) / 1000.0 : 0.0;
-    bool updateRate = live && (m_rateTick == 0 || dt >= 0.9);
-    m_stats.resize(v.size());
-    for (size_t i = 0; i < v.size(); i++) {
-        m_stats[i].st = v[i];
-        uint64_t key = StatKey(v[i]);
-        if (live) {
-            RateState& rs = m_rates[key];
+    const bool recent = live && !sel;  // 전체를 실시간으로 볼 때는 최근 1초의 속도를 보여 준다
+    bool updateRate = recent && (m_rateTick == 0 || dt >= 0.9);
+    m_stats.clear();
+    m_stats.reserve(rows.size());
+    for (std::map<uint64_t, StatRow>::iterator it = rows.begin(); it != rows.end(); ++it) {
+        StatRow& r = it->second;
+        if (recent) {
+            RateState& rs = m_rates[it->first];
             if (updateRate) {
-                rs.rate = (dt > 0 && v[i].count >= rs.prevCount) ? (double)(v[i].count - rs.prevCount) / dt : 0.0;
-                rs.prevCount = v[i].count;
+                rs.rate = (dt > 0 && r.st.count >= rs.prevCount) ? (double)(r.st.count - rs.prevCount) / dt : 0.0;
+                rs.prevCount = r.st.count;
             }
-            m_stats[i].rate = rs.rate;
+            r.rate = rs.rate;
         } else {
-            m_stats[i].rate = m_statSpanMs > 0 ? (double)v[i].count * 1000.0 / m_statSpanMs : 0.0;
+            r.rate = spanMs > 0 ? (double)r.st.count * 1000.0 / spanMs : 0.0;
         }
+        m_stats.push_back(r);
     }
     if (updateRate) m_rateTick = now ? now : 1;
     SortStats();
+
+    // 열 제목: 끝난 구간을 골랐으면 "구간이 끝날 때"의 큐다.
+    {
+        static int shown = -1;
+        int want = closed ? 1 : 0;
+        if (shown != want) {
+            shown = want;
+            LVCOLUMN col;
+            ZeroMemory(&col, sizeof(col));
+            col.mask = LVCF_TEXT;
+            col.pszText = const_cast<LPWSTR>(closed ? L"구간 끝의 큐" : L"큐에 쌓인 수");
+            m_listStats.SetColumn(3, &col);
+        }
+    }
 
     m_listStats.SetItemCountEx((int)m_stats.size(), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
     if (hadSel) {
         for (size_t i = 0; i < m_stats.size(); i++) {
             if (StatKey(m_stats[i].st) == selKey) {
-                if ((int)i != sel) {
-                    m_listStats.SetItemState(sel, 0, LVIS_SELECTED | LVIS_FOCUSED);
+                if ((int)i != selRow) {
+                    m_listStats.SetItemState(selRow, 0, LVIS_SELECTED | LVIS_FOCUSED);
                     m_listStats.SetItemState((int)i, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
                 }
                 break;
@@ -883,24 +809,6 @@ void CMainFrame::RefreshStats(bool force)
         }
     }
     m_listStats.Invalidate(FALSE);
-}
-
-void CMainFrame::RefreshLog(bool force, bool full)
-{
-    if (!m_listLog.GetSafeHwnd()) return;
-    bool follow = m_followLog && IsLive();
-    if (!force && !follow && !m_logDirty) return;
-    m_logDirty = false;
-
-    LogFilter f = m_filter;
-    f.typeMask = (1u << MQM_REC_MSG) | (1u << MQM_REC_SENT) | (1u << MQM_REC_GAP);
-    if (m_showPost) f.typeMask |= (1u << MQM_REC_POST);
-    if (m_showProbe) f.typeMask |= (1u << MQM_REC_PROBE);
-    m_mon.Data().CopyHistory(m_log, f, (full || !follow) ? kFullLogRows : kLiveLogRows);
-
-    m_listLog.SetItemCountEx((int)m_log.size(), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
-    if (follow && !m_log.empty()) m_listLog.EnsureVisible((int)m_log.size() - 1, FALSE);
-    m_listLog.Invalidate(FALSE);
 }
 
 void CMainFrame::SortPosts()
@@ -924,13 +832,17 @@ void CMainFrame::SortPosts()
     });
 }
 
+// 송신자 탭: 어디서 얼마나 보내는가. 구간을 골랐으면 그 구간에 보낸 것만 센다.
 void CMainFrame::RefreshPosts(bool force)
 {
     if (!m_listPost.GetSafeHwnd()) return;
-    bool live = IsLive();
+    const bool live = IsLive();
     if (!force && !live && !m_postsDirty) return;
+    const bool sel = ResolveSelection();
+    if (sel && m_sel.to != kOpenEnd && !force && !m_postsDirty && m_tick % 8 != 0) return;
     m_postsDirty = false;
-    m_mon.Data().GetPostStats(m_posts);
+    if (sel) m_mon.Data().GetPostStatsIn(m_sel.from, m_sel.to, m_posts);
+    else m_mon.Data().GetPostStats(m_posts);
     SortPosts();
     m_listPost.SetItemCountEx((int)m_posts.size(), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
     m_listPost.Invalidate(FALSE);
@@ -940,29 +852,20 @@ void CMainFrame::RefreshAll(bool force)
 {
     if (force) {
         m_statsDirty = true;
-        m_logDirty = true;
         m_postsDirty = true;
-        m_queueDirty = true;
-        m_hotDirty = true;
     }
     UpdateInfo();
     m_graph.Refresh();
     RefreshStats(force);
-    RefreshLog(force, !m_followLog);
     RefreshPosts(force);
-    RefreshQueue(force);
-    RefreshHot(force);
 }
 
 void CMainFrame::ShowTab(int tab)
 {
     m_curTab = tab;
     if (!m_listStats.GetSafeHwnd()) return;
-    m_listStats.ShowWindow(tab == TAB_STATS ? SW_SHOW : SW_HIDE);
-    m_listLog.ShowWindow(tab == TAB_LOG ? SW_SHOW : SW_HIDE);
+    m_listStats.ShowWindow(tab == TAB_MSG ? SW_SHOW : SW_HIDE);
     m_listPost.ShowWindow(tab == TAB_POST ? SW_SHOW : SW_HIDE);
-    m_listQueue.ShowWindow(tab == TAB_QUEUE ? SW_SHOW : SW_HIDE);
-    m_listHot.ShowWindow(tab == TAB_HOT ? SW_SHOW : SW_HIDE);
 }
 
 void CMainFrame::OnTabChange(NMHDR*, LRESULT* pResult)
@@ -974,40 +877,8 @@ void CMainFrame::OnTabChange(NMHDR*, LRESULT* pResult)
 
 void CMainFrame::RefreshCurrentTab(bool force)
 {
-    if (m_curTab == TAB_STATS) RefreshStats(force);
-    else if (m_curTab == TAB_QUEUE) RefreshQueue(force);
-    else if (m_curTab == TAB_LOG) RefreshLog(force, force && !m_followLog);
-    else if (m_curTab == TAB_HOT) RefreshHot(force);
+    if (m_curTab == TAB_MSG) RefreshStats(force);
     else RefreshPosts(force);
-}
-
-// 지연 지점: 오래 걸린 처리 도중에 채집한 호출 스택을 "어느 줄에서 붙잡혀 있었나"로 모아 보여 준다.
-void CMainFrame::RefreshHot(bool force)
-{
-    if (!m_listHot.GetSafeHwnd()) return;
-    bool live = IsLive();
-    if (!force && !live && !m_hotDirty) return;
-    m_hotDirty = false;
-    if (!m_hot.Update(m_mon.Data(), m_mon.Symbols()) && !force) return;
-    m_hotRows = m_hot.Items();
-    std::sort(m_hotRows.begin(), m_hotRows.end(), [](const HotSpot& a, const HotSpot& b) {
-        if (a.count != b.count) return a.count > b.count;
-        return a.lastQpc > b.lastQpc;
-    });
-    m_listHot.SetItemCountEx((int)m_hotRows.size(), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
-    m_listHot.Invalidate(FALSE);
-}
-
-// 큐 내용: 기준 시각에 큐에 쌓여 있던 메시지를 종류별로 보여 준다.
-void CMainFrame::RefreshQueue(bool force)
-{
-    if (!m_listQueue.GetSafeHwnd()) return;
-    bool live = IsLive();
-    if (!force && !live && !m_queueDirty) return;
-    m_queueDirty = false;
-    m_mon.Data().GetQueueSnapshot(m_queueAtQpc, m_queue);
-    m_listQueue.SetItemCountEx((int)m_queue.items.size() + 1, LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
-    m_listQueue.Invalidate(FALSE);
 }
 
 void CMainFrame::OnTimer(UINT_PTR nIDEvent)
@@ -1019,60 +890,33 @@ void CMainFrame::OnTimer(UINT_PTR nIDEvent)
     m_tick++;
     LiveStatus st = m_mon.GetStatus();
 
-    std::vector<std::wstring> caps;
-    m_mon.TakeCaptures(caps);
-    if (!caps.empty()) m_lastCapture = caps.back();
-
     if (st.running && st.targetExited && !m_exitHandled) {
-        // 대상이 끝났다. 마지막 내용을 한 번 더 그리고 로그를 고정한다.
+        // 대상이 끝났다. 마지막 내용을 한 번 더 그린다.
         m_exitHandled = true;
-        m_followLog = false;
         RefreshAll(true);
         return;
+    }
+
+    // 명령줄로 받은 구간: 그 번호의 구간이 끝나면 고른다.
+    if (m_pendingSection >= 0 && m_tick % 2 == 0) {
+        std::vector<Section> secs;
+        m_mon.Data().GetSections(secs);
+        for (size_t i = secs.size(); i-- > 0;) {
+            const Section& s = secs[i];
+            if (!s.marked || (int)s.number != m_pendingSection || (s.to == kOpenEnd && !st.offline)) continue;
+            m_pendingSection = -1;
+            m_selOn = true;
+            m_selFrom = s.from;
+            m_graph.SetSelection(true, m_selFrom);
+            RefreshAll(true);
+            return;
+        }
     }
 
     UpdateInfo();
     bool live = st.running && !st.paused && !st.targetExited;
     if (live) m_graph.Refresh();
     if (m_tick % 2 == 0) RefreshCurrentTab(false);
-}
-
-// 그 시각의 로그 행으로 간다. 실시간 갱신 중이면 목록이 움직이므로 고정한다.
-void CMainFrame::JumpToLog(uint64_t q)
-{
-    m_followLog = false;
-    m_tab.SetCurSel(TAB_LOG);
-    ShowTab(TAB_LOG);
-    RefreshLog(true, true);
-    if (m_log.empty()) return;
-    size_t idx = m_log.size() - 1;
-    for (size_t i = 0; i < m_log.size(); i++) {
-        if (m_log[i].qpc + (m_log[i].type == MQM_REC_POST ? 0 : m_log[i].dur) >= q) {
-            idx = i;
-            break;
-        }
-    }
-    int old = m_listLog.GetNextItem(-1, LVNI_SELECTED);
-    if (old >= 0) m_listLog.SetItemState(old, 0, LVIS_SELECTED | LVIS_FOCUSED);
-    m_listLog.SetItemState((int)idx, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-    m_listLog.EnsureVisible((int)idx, FALSE);
-    m_listLog.SetFocus();
-}
-
-// 그래프를 눌렀다: 그 시각의 로그로 간다. 큐 내용 탭을 보고 있었다면 그 시각의 큐 내용을 보여 준다.
-LRESULT CMainFrame::OnGraphClick(WPARAM, LPARAM)
-{
-    const uint64_t qpc = m_graph.LastHitQpc();
-    if (qpc == 0) return 0;
-    m_followLog = false;
-    m_queueAtQpc = qpc;
-    m_queueDirty = true;
-    if (m_curTab == TAB_QUEUE) {
-        RefreshQueue(true);
-        return 0;
-    }
-    JumpToLog(qpc);
-    return 0;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1082,61 +926,18 @@ std::wstring CMainFrame::StatText(const StatRow& row, int col)
 {
     const MsgStat& s = row.st;
     Analyzer& an = m_mon.Data();
-    double sumMs = an.TicksToMs(s.sumDur);
     switch (col) {
-    case 0: return TypeName(s.type);
-    case 1: return s.type == MQM_REC_GAP ? GapName(s.message) : MsgName(s.message);
-    case 2: return FmtCount(s.count);
-    case 3: return Fmt(L"%.1f", row.rate);
-    case 4: return s.count ? FmtMs(sumMs / (double)s.count) : std::wstring();
-    case 5: return FmtMs(an.TicksToMs(s.maxDur));
-    case 6: return Fmt(L"%.1f", sumMs);
-    case 7: return m_statSpanMs > 0 ? Fmt(L"%.1f", sumMs * 100.0 / m_statSpanMs) : std::wstring();
-    case 8: return (s.type == MQM_REC_MSG && s.count) ? Fmt(L"%.1f", (double)s.sumWait / (double)s.count) : std::wstring();
-    case 9: return s.type == MQM_REC_MSG ? Fmt(L"%u", s.maxWait) : std::wstring();
-    case 10: return s.over ? FmtCount(s.over) : std::wstring();
-    }
-    return std::wstring();
-}
-
-std::wstring CMainFrame::LogText(const MqmRecord& r, int col)
-{
-    Analyzer& an = m_mon.Data();
-    switch (col) {
-    case 0: return an.WallTime(r.qpc);
-    case 1: return TypeName(r.type, r.message);
-    case 2:
-        if (r.type == MQM_REC_PROBE) return L"(큐 깊이 프로브)";
-        if (r.type == MQM_REC_GAP) return GapName(r.message);
-        return MsgName(r.message);
-    case 3: return (r.type == MQM_REC_PROBE || r.type == MQM_REC_GAP) ? std::wstring() : HwndText(r.hwnd);
-    case 4:
-        if (r.type == MQM_REC_PROBE || r.type == MQM_REC_GAP) return std::wstring();
-        return Fmt(L"%llX", (unsigned long long)r.wParam);
-    case 5:
-        if (r.type == MQM_REC_PROBE || r.type == MQM_REC_GAP) return std::wstring();
-        return Fmt(L"%llX", (unsigned long long)r.lParam);
-    case 6:
-        if (r.type == MQM_REC_MSG) return Fmt(L"%u", r.waitMs);
-        if (r.type == MQM_REC_PROBE) return FmtMs(an.TicksToMs(r.dur));
-        return std::wstring();
-    case 7:
-        if (r.type == MQM_REC_MSG || r.type == MQM_REC_SENT || r.type == MQM_REC_GAP) return FmtMs(an.TicksToMs(r.dur));
-        return std::wstring();
-    case 8: {
-        std::wstring note = RecNote(r);
-        // 오래 걸린 처리에는 그 도중에 채집한 호출 스택이 있다 (행을 두 번 누르면 보여 준다).
-        if ((r.type == MQM_REC_MSG || r.type == MQM_REC_SENT || r.type == MQM_REC_GAP) &&
-            an.TicksToMs(r.dur) >= 20.0) {
-            size_t n = an.CountSamplesIn(r.qpc, r.qpc + r.dur);
-            if (n) note = Fmt(L"[스택 %u개] ", (unsigned)n) + note;
-        }
-        if (r.type == MQM_REC_POST) {
-            std::wstring where = Fmt(L"스레드 %u  %ls", r.tid, m_mon.Symbols().Resolve(r.dur).c_str());
-            note = note.empty() ? where : where + L"  " + note;
-        }
-        return note;
-    }
+    case 0:
+        if (s.type == MQM_REC_GAP) return GapName(s.message);
+        if (s.type == MQM_REC_SENT) return MsgName(s.message) + L" (Sent)";
+        if (s.message == MQM_POSTCNT_OTHER) return L"(그 밖의 메시지)";
+        return MsgName(s.message);
+    case 1: return FmtCount(s.count);
+    case 2: return s.count ? Fmt(L"%.1f", row.rate) : std::wstring();
+    case 3: return row.queuedKnown ? FmtCount((uint64_t)(row.queued > 0 ? row.queued : 0)) : std::wstring();
+    case 4: return s.count ? FmtMs(an.TicksToMs(s.sumDur) / (double)s.count) : std::wstring();
+    case 5: return s.count ? FmtMs(an.TicksToMs(s.maxDur)) : std::wstring();
+    case 6: return (s.type == MQM_REC_MSG && s.count) ? Fmt(L"%u", s.maxWait) : std::wstring();
     }
     return std::wstring();
 }
@@ -1167,17 +968,6 @@ void CMainFrame::OnGetDispInfoStats(NMHDR* pNMHDR, LRESULT* pResult)
     lstrcpynW(di->item.pszText, s.c_str(), di->item.cchTextMax);
 }
 
-void CMainFrame::OnGetDispInfoLog(NMHDR* pNMHDR, LRESULT* pResult)
-{
-    NMLVDISPINFO* di = reinterpret_cast<NMLVDISPINFO*>(pNMHDR);
-    *pResult = 0;
-    if (!(di->item.mask & LVIF_TEXT) || di->item.cchTextMax <= 0) return;
-    std::wstring s;
-    size_t row = (size_t)di->item.iItem;
-    if (row < m_log.size()) s = LogText(m_log[row], di->item.iSubItem);
-    lstrcpynW(di->item.pszText, s.c_str(), di->item.cchTextMax);
-}
-
 void CMainFrame::OnGetDispInfoPost(NMHDR* pNMHDR, LRESULT* pResult)
 {
     NMLVDISPINFO* di = reinterpret_cast<NMLVDISPINFO*>(pNMHDR);
@@ -1189,78 +979,6 @@ void CMainFrame::OnGetDispInfoPost(NMHDR* pNMHDR, LRESULT* pResult)
     lstrcpynW(di->item.pszText, s.c_str(), di->item.cchTextMax);
 }
 
-// 큐 내용 탭. 값이 두 가지다.
-//   지금 (추정): 대상이 센 "성공한 post 수"로 계산한 지금 큐의 모습. 대상 프로세스 안에서 보낸 것만 센다.
-//   과거 시점:   꺼낸 기록으로 되짚은 그 시각의 큐. 정확하지만 큐 대기 시간만큼 과거다.
-std::wstring CMainFrame::QueueText(size_t row, int col)
-{
-    Analyzer& an = m_mon.Data();
-    const QueueSnapshot& q = m_queue;
-    bool liveShown = q.liveKnown;
-
-    if (row == 0) {  // 합계
-        switch (col) {
-        case 0: {
-            std::wstring s = L"(전체)";
-            if (liveShown && !q.liveExact)
-                s += m_mon.IsOffline() ? L"  기록을 시작하기 전에 쌓인 메시지는 세지 못함"
-                                       : L"  연결하기 전에 쌓인 메시지는 다 빠질 때까지 세지 못함";
-            return s;
-        }
-        case 1:
-            if (!liveShown) return L"";
-            return FmtCount((uint64_t)q.liveTotal) + (q.liveExact ? L"" : L" 이상");
-        case 2: return (liveShown && q.liveTotal) ? L"100.0" : L"";
-        case 3: return q.atQpc ? FmtCount(q.total) : L"";
-        case 5: {
-            if (q.atQpc == 0) return L"아직 큐에서 꺼낸 메시지가 없음";
-            std::wstring s = an.WallTime(q.atQpc);
-            if (m_queueAtQpc != 0) {
-                s += L"  [그래프에서 고른 시각]";
-            } else if (IsLive()) {
-                // 큐에서 꺼내져야 알 수 있으므로 큐 대기 시간만큼 과거의 모습이다.
-                uint64_t now = QpcNow();
-                double age = now > q.atQpc ? an.TicksToMs(now - q.atQpc) : 0.0;
-                if (age >= 100.0) s += Fmt(L"  (%.1f초 전)", age / 1000.0);
-            }
-            return s;
-        }
-        default: return L"";
-        }
-    }
-    if (row - 1 >= q.items.size()) return L"";
-    const QueueItem& it = q.items[row - 1];
-    switch (col) {
-    case 0: return it.message == MQM_POSTCNT_OTHER ? std::wstring(L"(그 밖의 메시지)") : MsgName(it.message);
-    case 1: return liveShown ? FmtCount((uint64_t)it.liveCount) : L"";
-    case 2: return (liveShown && q.liveTotal) ? Fmt(L"%.1f", it.liveCount * 100.0 / (double)q.liveTotal) : L"";
-    case 3: return q.atQpc ? FmtCount(it.count) : L"";
-    case 4:
-        if (it.count == 0 || q.atQpc < it.oldestPostQpc) return L"";
-        return Fmt(L"%.0f", an.TicksToMs(q.atQpc - it.oldestPostQpc));
-    default: return L"";
-    }
-}
-
-void CMainFrame::OnGetDispInfoQueue(NMHDR* pNMHDR, LRESULT* pResult)
-{
-    NMLVDISPINFO* di = reinterpret_cast<NMLVDISPINFO*>(pNMHDR);
-    *pResult = 0;
-    if (!(di->item.mask & LVIF_TEXT) || di->item.cchTextMax <= 0) return;
-    std::wstring s = QueueText((size_t)di->item.iItem, di->item.iSubItem);
-    lstrcpynW(di->item.pszText, s.c_str(), di->item.cchTextMax);
-}
-
-// 더블클릭: 로그를 그 메시지로 거른다.
-void CMainFrame::OnDblClkQueue(NMHDR* pNMHDR, LRESULT* pResult)
-{
-    NMITEMACTIVATE* ia = reinterpret_cast<NMITEMACTIVATE*>(pNMHDR);
-    *pResult = 0;
-    if (ia->iItem < 1 || (size_t)(ia->iItem - 1) >= m_queue.items.size()) return;
-    if (m_queue.items[ia->iItem - 1].message == MQM_POSTCNT_OTHER) return;
-    SetMessageFilter(m_queue.items[ia->iItem - 1].message);
-}
-
 void CMainFrame::OnColumnClickStats(NMHDR* pNMHDR, LRESULT* pResult)
 {
     NMLISTVIEW* lv = reinterpret_cast<NMLISTVIEW*>(pNMHDR);
@@ -1269,7 +987,7 @@ void CMainFrame::OnColumnClickStats(NMHDR* pNMHDR, LRESULT* pResult)
         m_statSortDesc = !m_statSortDesc;
     } else {
         m_statSortCol = lv->iSubItem;
-        m_statSortDesc = lv->iSubItem >= 2;  // 숫자 열은 큰 값부터
+        m_statSortDesc = lv->iSubItem >= 1;  // 숫자 열은 큰 값부터
     }
     RefreshStats(true);
 }
@@ -1288,13 +1006,36 @@ void CMainFrame::OnColumnClickPost(NMHDR* pNMHDR, LRESULT* pResult)
     RefreshPosts(true);
 }
 
+// 메시지를 두 번 누르면 송신자 탭에서 그 메시지를 가장 많이 보내는 곳으로 간다.
 void CMainFrame::OnDblClkStats(NMHDR* pNMHDR, LRESULT* pResult)
 {
     NMITEMACTIVATE* ia = reinterpret_cast<NMITEMACTIVATE*>(pNMHDR);
     *pResult = 0;
     if (ia->iItem < 0 || (size_t)ia->iItem >= m_stats.size()) return;
-    if (m_stats[ia->iItem].st.type == MQM_REC_GAP) return;
-    SetMessageFilter(m_stats[ia->iItem].st.message);
+    const MsgStat st = m_stats[ia->iItem].st;
+    if (st.type != MQM_REC_MSG || st.message == MQM_POSTCNT_OTHER) return;
+    if (!m_cfg.opt.postTrace && !m_mon.IsOffline()) {
+        AfxMessageBox(L"송신자 추적이 꺼져 있습니다.\n\n옵션 > PostMessage 송신자 추적을 켜면 이 메시지를 어디서 보내는지 볼 수 있습니다.",
+                      MB_ICONINFORMATION);
+        return;
+    }
+    SelectTab(TAB_POST);
+    int best = -1;
+    for (size_t i = 0; i < m_posts.size(); i++) {
+        if (m_posts[i].message != st.message) continue;
+        if (best < 0 || m_posts[i].count > m_posts[best].count) best = (int)i;
+    }
+    if (best < 0) {
+        AfxMessageBox(L"이 메시지를 보낸 기록이 없습니다.\n\n대상 프로세스 안에서 PostMessage로 보낸 것만 추적합니다. "
+                      L"다른 프로세스가 보낸 것, 입력·타이머·그리기처럼 시스템이 만드는 메시지는 나오지 않습니다.",
+                      MB_ICONINFORMATION);
+        return;
+    }
+    int old = m_listPost.GetNextItem(-1, LVNI_SELECTED);
+    if (old >= 0) m_listPost.SetItemState(old, 0, LVIS_SELECTED | LVIS_FOCUSED);
+    m_listPost.SetItemState(best, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+    m_listPost.EnsureVisible(best, FALSE);
+    m_listPost.SetFocus();
 }
 
 void CMainFrame::OnDblClkPost(NMHDR* pNMHDR, LRESULT* pResult)
@@ -1310,121 +1051,6 @@ void CMainFrame::OnDblClkPost(NMHDR* pNMHDR, LRESULT* pResult)
     std::wstring title = L"송신 위치 - " + MsgName(p.message) +
                          Fmt(L"  (스레드 %u, %ls건)", p.tid, FmtCount(p.count).c_str());
     m_sourceWnd.ShowCall(&m_mon.Symbols(), stack, title);
-}
-
-std::wstring CMainFrame::HotText(const HotSpot& h, int col)
-{
-    switch (col) {
-    case 0: return FmtCount(h.count);
-    case 1: return m_hot.Total() ? Fmt(L"%.1f", h.count * 100.0 / (double)m_hot.Total()) : std::wstring();
-    case 2: return h.func;
-    case 3: return h.file.empty() ? std::wstring(L"(소스 정보 없음)") : BaseName(h.file);
-    case 4: return h.line ? Fmt(L"%u", (unsigned)h.line) : std::wstring();
-    case 5: return m_mon.Data().WallTime(h.lastQpc);
-    }
-    return std::wstring();
-}
-
-void CMainFrame::OnGetDispInfoHot(NMHDR* pNMHDR, LRESULT* pResult)
-{
-    NMLVDISPINFO* di = reinterpret_cast<NMLVDISPINFO*>(pNMHDR);
-    *pResult = 0;
-    if (!(di->item.mask & LVIF_TEXT) || di->item.cchTextMax <= 0) return;
-    size_t row = (size_t)di->item.iItem;
-    std::wstring s;
-    if (row < m_hotRows.size()) s = HotText(m_hotRows[row], di->item.iSubItem);
-    lstrcpynW(di->item.pszText, s.c_str(), di->item.cchTextMax);
-}
-
-// 채집한 호출 스택들을 호출 스택 창에 보여 준다 (최근 것부터).
-void CMainFrame::ShowSamples(const std::vector<StackSample>& samples, const std::wstring& title,
-                             const std::wstring& pickFile, uint32_t pickLine)
-{
-    Analyzer& an = m_mon.Data();
-    std::vector<StackView> views;
-    for (size_t i = samples.size(); i-- > 0;) {
-        const StackSample& s = samples[i];
-        StackView v;
-        v.stack = s.frames;
-        v.caption = Fmt(L"%ls 채집  -  그 일을 시작한 지 %.0f ms째", an.WallTime(s.qpc).c_str(),
-                        s.qpc > s.startQpc ? an.TicksToMs(s.qpc - s.startQpc) : 0.0);
-        views.push_back(v);
-    }
-    m_sourceWnd.ShowStacks(&m_mon.Symbols(), views, title, L"호출 스택 (맨 위가 그 순간 실행 중이던 곳)", pickFile,
-                           pickLine);
-}
-
-void CMainFrame::OnDblClkHot(NMHDR* pNMHDR, LRESULT* pResult)
-{
-    NMITEMACTIVATE* ia = reinterpret_cast<NMITEMACTIVATE*>(pNMHDR);
-    *pResult = 0;
-    if (ia->iItem < 0 || (size_t)ia->iItem >= m_hotRows.size()) return;
-    const HotSpot& h = m_hotRows[ia->iItem];
-    CWaitCursor wait;
-    std::vector<StackSample> samples;
-    for (size_t i = 0; i < h.seqs.size(); i++) {
-        StackSample s;
-        if (m_mon.Data().GetSample(h.seqs[i], s)) samples.push_back(s);
-    }
-    if (samples.empty()) return;
-    std::wstring where = h.file.empty() ? std::wstring() : Fmt(L" (%ls:%u)", BaseName(h.file).c_str(), (unsigned)h.line);
-    ShowSamples(samples, L"지연 지점 - " + h.func + where + Fmt(L"  표본 %ls개", FmtCount(h.count).c_str()), h.file, h.line);
-}
-
-// 오래 걸린 처리의 행을 두 번 누르면 그 도중에 채집한 호출 스택을 보여 준다.
-void CMainFrame::OnDblClkLog(NMHDR* pNMHDR, LRESULT* pResult)
-{
-    NMITEMACTIVATE* ia = reinterpret_cast<NMITEMACTIVATE*>(pNMHDR);
-    *pResult = 0;
-    if (ia->iItem < 0 || (size_t)ia->iItem >= m_log.size()) return;
-    const MqmRecord r = m_log[ia->iItem];
-    if (r.type != MQM_REC_MSG && r.type != MQM_REC_SENT && r.type != MQM_REC_GAP) return;
-    Analyzer& an = m_mon.Data();
-    std::vector<StackSample> samples;
-    an.GetSamplesIn(r.qpc, r.qpc + r.dur, samples);
-    if (samples.empty()) {
-        AfxMessageBox(L"이 처리 도중에 채집한 호출 스택이 없습니다.\n\n"
-                      L"호출 스택은 처리가 임계값(옵션 > 설정의 처리 시간)보다 오래 걸릴 때 그 도중에 채집합니다. "
-                      L"[스택 N개]라고 적힌 행을 눌러 보세요.",
-                      MB_ICONINFORMATION);
-        return;
-    }
-    CWaitCursor wait;
-    HotPick pick = m_hot.Pick(m_mon.Symbols(), samples.back().frames);
-    std::wstring name = r.type == MQM_REC_GAP ? GapName(r.message) : MsgName(r.message);
-    ShowSamples(samples,
-                Fmt(L"처리 중 호출 스택 - %ls  (%ls ms 걸림, 표본 %u개)", name.c_str(), FmtMs(an.TicksToMs(r.dur)).c_str(),
-                    (unsigned)samples.size()),
-                pick.file, pick.line);
-}
-
-void CMainFrame::OnClickLog(NMHDR*, LRESULT* pResult)
-{
-    // 행을 읽는 동안 목록이 움직이지 않게 고정한다.
-    *pResult = 0;
-    if (m_followLog && IsLive()) {
-        m_followLog = false;
-        UpdateInfo();
-    }
-}
-
-void CMainFrame::OnCustomDrawLog(NMHDR* pNMHDR, LRESULT* pResult)
-{
-    NMLVCUSTOMDRAW* cd = reinterpret_cast<NMLVCUSTOMDRAW*>(pNMHDR);
-    *pResult = CDRF_DODEFAULT;
-    if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) {
-        *pResult = CDRF_NOTIFYITEMDRAW;
-    } else if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
-        size_t row = (size_t)cd->nmcd.dwItemSpec;
-        if (row < m_log.size()) {
-            const MqmRecord& r = m_log[row];
-            if (r.type == MQM_REC_SENT) cd->clrText = kSentText;
-            else if (r.type == MQM_REC_GAP) cd->clrText = kGapText;
-            else if (r.type == MQM_REC_POST || r.type == MQM_REC_PROBE) cd->clrText = kPostText;
-            if (m_mon.Data().IsOver(r)) cd->clrTextBk = kOverBack;
-        }
-        *pResult = CDRF_NEWFONT;
-    }
 }
 
 void CMainFrame::OnCustomDrawStats(NMHDR* pNMHDR, LRESULT* pResult)

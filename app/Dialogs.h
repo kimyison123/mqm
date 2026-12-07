@@ -39,9 +39,8 @@ protected:
 private:
     UINT    m_thrWait;
     double  m_thrDur;
-    UINT    m_probeMs;
-    BOOL    m_autoCapture;
-    UINT    m_preSec, m_postSec;
-    BOOL    m_sent, m_post;
-    CString m_captureDir;
+    CString m_mark;  // 구간 표시 메시지 (WM_APP+30, 0x801E 같은 글자)
 };
+
+// 메시지 ID를 설정 창에 적는 글자로 바꾼다 (0이면 빈 글자).
+CString MarkMsgText(UINT id);

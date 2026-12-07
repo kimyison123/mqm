@@ -72,8 +72,18 @@ function Wait-Window($proc) {
 try { Set-DisplayResolution -Width 1920 -Height 1080 -Force | Out-Null } catch { Write-Host "해상도 변경 실패: $_" }
 Write-Host ("화면 크기: {0}x{1}" -f [Win]::GetSystemMetrics(0), [Win]::GetSystemMetrics(1))
 
-# 데모: 폭주를 10초 동안 실행 (5초쯤부터 큐 한도에 닿아 PostMessage가 실패한다)
-$demo = Start-Process -FilePath "$Bin\mqmdemo64.exe" -ArgumentList "flood" -PassThru
+# mqm의 설정 (HKCU\Software\mqm\<실행 파일 이름>\Settings): 송신자 추적을 켜고,
+# 데모가 시나리오를 시작·정지할 때마다 보내는 WM_APP+30을 구간 표시 메시지로 정한다.
+foreach ($name in "mqm", "mqm64") {
+    New-Item -Path "HKCU:\Software\mqm\$name\Settings" -Force | Out-Null
+    Set-ItemProperty -Path "HKCU:\Software\mqm\$name\Settings" -Name "SenderTrace" -Value 1 -Type DWord
+    Set-ItemProperty -Path "HKCU:\Software\mqm\$name\Settings" -Name "MarkMsg" -Value 0x801E -Type DWord
+}
+
+# 데모: 6초 뒤에 폭주를 10초 동안 실행한다 (5초쯤부터 큐 한도에 닿아 PostMessage가 실패한다).
+# 그 사이에 mqm을 붙여 두므로 시작할 때의 구간 표시(1)와 멈출 때의 구간 표시(2)를 모두 본다.
+$demo = Start-Process -FilePath "$Bin\mqmdemo64.exe" -ArgumentList "flood", "6" -PassThru
+$started = Get-Date
 Wait-Window $demo | Out-Null
 $ctrlWnd = [IntPtr]::Zero; $targetWnd = [IntPtr]::Zero
 for ($i = 0; $i -lt 50 -and ($ctrlWnd -eq [IntPtr]::Zero -or $targetWnd -eq [IntPtr]::Zero); $i++) {
@@ -95,39 +105,34 @@ $pidOut = 0
 $tid = [Win]::GetWindowThreadProcessId($targetWnd, [ref]$pidOut)
 Write-Host "데모 pid $($demo.Id), 대상 스레드 $tid"
 
-# 송신자 추적을 켠 상태로 시작한다 (mqm의 설정은 HKCU\Software\mqm\<실행 파일 이름>\Settings).
-foreach ($name in "mqm", "mqm64") {
-    New-Item -Path "HKCU:\Software\mqm\$name\Settings" -Force | Out-Null
-    Set-ItemProperty -Path "HKCU:\Software\mqm\$name\Settings" -Name "PostTrace" -Value 1 -Type DWord
-}
-# 탭 번호: 0 집계, 1 큐 내용, 2 로그, 3 송신자, 4 지연 지점. 처음 뜨는 화면(집계 탭) 그대로 캡처한다.
-$mqm = Start-Process -FilePath "$Bin\mqm64.exe" -ArgumentList "/attach", $demo.Id, $tid -PassThru
+# "/section 1": 구간 1(폭주하는 동안)이 끝나면 그 구간을 고른다. 탭 번호: 0 메시지, 1 송신자.
+$mqm = Start-Process -FilePath "$Bin\mqm64.exe" -ArgumentList "/attach", $demo.Id, $tid, "/section", "1" -PassThru
 $mqmWnd = Wait-Window $mqm
 $screenW = [Win]::GetSystemMetrics(0); $screenH = [Win]::GetSystemMetrics(1)
 if ($screenW - $ctrlW -ge 800) { [Win]::MoveWindow($mqmWnd, $ctrlW, 0, $screenW - $ctrlW, $screenH - 60, $true) | Out-Null }
 
-Start-Sleep -Seconds 7
+function Wait-Until([double]$sec) {
+    $left = $sec - ((Get-Date) - $started).TotalSeconds
+    if ($left -gt 0) { Start-Sleep -Milliseconds ([int]($left * 1000)) }
+}
+
+# 1. 폭주 중 (시작 7초 뒤): 처음 뜨는 화면(메시지 탭) 그대로
+Wait-Until 13
 Save-Screen "1-flood-screen"
 Save-Window $ctrlWnd "1-flood-demo"
 Save-Window $targetWnd "1-flood-target"
 Save-Window $mqmWnd "1-flood-mqm"
-# 큐 내용 탭 (지금 큐에 무엇이 쌓여 있나)
+
+# 2. 폭주가 끝난 뒤: 구간 1이 골라져 그 구간만 집계한 화면
+Wait-Until 19
+Save-Screen "2-section-screen"
+Save-Window $mqmWnd "2-section-mqm"
+
+# 3. 송신자 탭 (구간 1에서 보낸 것만)으로 바꾸고 첫 행을 더블클릭해 호출 스택 창을 띄운다.
 $tab = [Win]::GetDlgItem($mqmWnd, 2003)
 [Win]::SendMessage($tab, 0x1330, [IntPtr]1, [IntPtr]::Zero) | Out-Null   # TCM_SETCURFOCUS
-Start-Sleep -Milliseconds 700
-Save-Window $mqmWnd "1-flood-queue-mqm"
-[Win]::SendMessage($tab, 0x1330, [IntPtr]0, [IntPtr]::Zero) | Out-Null
-
-Start-Sleep -Seconds 6
-Save-Screen "2-drain-screen"
-Save-Window $ctrlWnd "2-drain-demo"
-Save-Window $targetWnd "2-drain-target"
-Save-Window $mqmWnd "2-drain-mqm"
-
-# 송신자 탭으로 바꾸고 첫 행을 더블클릭해 송신 위치(소스) 창을 띄운다.
-$tab = [Win]::GetDlgItem($mqmWnd, 2003)
-[Win]::SendMessage($tab, 0x1330, [IntPtr]3, [IntPtr]::Zero) | Out-Null   # TCM_SETCURFOCUS
 Start-Sleep -Seconds 1
+Save-Window $mqmWnd "3-sender-mqm"
 $list = [Win]::GetDlgItem($mqmWnd, 2006)
 $pos = [IntPtr](60 + (36 -shl 16))
 [Win]::PostMessage($list, 0x0203, [IntPtr]1, $pos) | Out-Null            # WM_LBUTTONDBLCLK
@@ -135,40 +140,13 @@ $pos = [IntPtr](60 + (36 -shl 16))
 Start-Sleep -Seconds 3
 Save-Screen "3-source-screen"
 $srcWnd = [Win]::FindWindow("MqmSourceWnd", [NullString]::Value)
-if ($srcWnd -ne [IntPtr]::Zero) { Save-Window $srcWnd "3-source-window" } else { Write-Host "송신 위치 창을 찾지 못함" }
-Save-Window $mqmWnd "3-source-mqm"
+if ($srcWnd -ne [IntPtr]::Zero) { Save-Window $srcWnd "3-source-window" } else { Write-Host "호출 스택 창을 찾지 못함" }
 
-foreach ($p in $mqm, $demo) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
-
-# 두 번째: 느린 핸들러 시나리오. 지연 지점 탭과, 첫 행을 더블클릭해 뜨는 호출 스택 창을 캡처한다.
+# 4. 구간 선택을 풀고 (보기 > 구간 선택 해제) 메시지 탭으로 돌아온 전체 화면
+[Win]::SendMessage($mqmWnd, 0x0111, [IntPtr]32782, [IntPtr]::Zero) | Out-Null   # WM_COMMAND, ID_VIEW_ALLSECTIONS
+[Win]::SendMessage($tab, 0x1330, [IntPtr]0, [IntPtr]::Zero) | Out-Null
 Start-Sleep -Seconds 1
-$demo = Start-Process -FilePath "$Bin\mqmdemo64.exe" -ArgumentList "slow" -PassThru
-Wait-Window $demo | Out-Null
-$targetWnd = [IntPtr]::Zero
-for ($i = 0; $i -lt 50 -and $targetWnd -eq [IntPtr]::Zero; $i++) {
-    $targetWnd = [Win]::FindWindow("MqmDemoTarget", [NullString]::Value)
-    Start-Sleep -Milliseconds 100
-}
-if ($targetWnd -eq [IntPtr]::Zero) { throw "데모의 대상 창을 찾지 못함 (slow)" }
-$tid = [Win]::GetWindowThreadProcessId($targetWnd, [ref]$pidOut)
-$mqm = Start-Process -FilePath "$Bin\mqm64.exe" -ArgumentList "/attach", $demo.Id, $tid, "/tab", "4" -PassThru
-$mqmWnd = Wait-Window $mqm
-if ($screenW - $ctrlW -ge 800) { [Win]::MoveWindow($mqmWnd, $ctrlW, 0, $screenW - $ctrlW, $screenH - 60, $true) | Out-Null }
-Start-Sleep -Seconds 7
-Save-Window $mqmWnd "4-hot-mqm"
-$list = [Win]::GetDlgItem($mqmWnd, 2008)
-[Win]::PostMessage($list, 0x0203, [IntPtr]1, $pos) | Out-Null            # WM_LBUTTONDBLCLK
-[Win]::PostMessage($list, 0x0202, [IntPtr]::Zero, $pos) | Out-Null       # WM_LBUTTONUP
-Start-Sleep -Seconds 3
-Save-Screen "4-hot-screen"
-$srcWnd = [Win]::FindWindow("MqmSourceWnd", [NullString]::Value)
-if ($srcWnd -ne [IntPtr]::Zero) { Save-Window $srcWnd "4-hot-window" } else { Write-Host "호출 스택 창을 찾지 못함" }
-
-# 메시지 로그 탭: 느린 처리 행에 [스택 N개]가 보이는지
-$tab = [Win]::GetDlgItem($mqmWnd, 2003)
-[Win]::SendMessage($tab, 0x1330, [IntPtr]2, [IntPtr]::Zero) | Out-Null
-Start-Sleep -Seconds 2
-Save-Window $mqmWnd "5-log-mqm"
+Save-Window $mqmWnd "4-all-mqm"
 
 foreach ($p in $mqm, $demo) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } }
 Get-ChildItem $Out | Select-Object Name, Length

@@ -95,14 +95,25 @@ struct QueueSnapshot {
     std::vector<QueueItem> items;  // 지금 값이 큰 순 (모르면 기준 시각 값이 큰 순)
 };
 
-// 오래 걸리는 처리 도중에 채집한 호출 스택 1건
-struct StackSample {
-    uint64_t seq;       // 1부터 시작하는 일련번호 (세션 안에서 유일)
-    uint64_t qpc;       // 채집한 시각
-    uint64_t startQpc;  // 그때 하고 있던 일(메시지 처리 등)의 시작 시각
-    std::vector<uint64_t> frames;  // frames[0]이 그 순간 실행 중이던 곳, 뒤로 갈수록 호출한 쪽
-    StackSample() : seq(0), qpc(0), startQpc(0) {}
+// 구간 표시 1건. 구간 표시 메시지를 보낸 순간마다 하나씩 생기고, 다음 표시까지가 한 구간이다.
+struct Marker {
+    uint64_t qpc;     // 보낸 시각
+    uint64_t wParam, lParam;
+    uint32_t number;  // 화면에 보여 줄 구간 번호 (보낸 쪽이 wParam에 번호를 실었으면 그 값, 아니면 순번)
+    bool     exact;   // 보낸 순간을 직접 잡았다 (false = 꺼낸 뒤에 MSG.time으로 되짚은 시각, 약 16ms 단위)
+    bool     matched; // (내부용) 이 표시에 해당하는 메시지를 큐에서 꺼낸 것을 봤다
 };
+
+// 구간: 구간 표시부터 다음 표시 직전까지. 첫 표시보다 앞은 번호 없는 구간이다.
+struct Section {
+    uint64_t from, to;  // [from, to). 첫 구간의 from은 0, 마지막 구간의 to는 kOpenEnd (아직 끝나지 않음)
+    uint32_t number;    // 구간 번호
+    bool     marked;    // 구간 표시로 시작한다 (false = 첫 표시보다 앞)
+    bool     exact;     // 시작 시각을 보낸 순간에 직접 잡았다
+    uint64_t wParam, lParam;
+};
+const uint64_t kOpenEnd = ~(uint64_t)0;
+std::wstring SectionName(const Section& s);  // "구간 3" / "첫 구간 표시 전"
 
 struct LogFilter {
     bool     byMessage;
@@ -149,18 +160,15 @@ public:
     void GetStack(uint64_t c0, uint64_t c1, uint64_t c2, std::vector<uint64_t>& out);
     // 알고 있는 호출 스택 뒷부분을 레코드로 되돌린다 (기록 파일에 함께 저장하는 용도).
     void GetStackRecords(uint64_t qpc, std::vector<MqmRecord>& out);
-    // 채집한 호출 스택. 시간순으로 들어온다.
-    void AddSample(uint64_t qpc, uint64_t startQpc, const std::vector<uint64_t>& frames);
-    uint64_t SampleSeq();       // 지금까지 들어온 표본 수 (= 마지막 표본의 일련번호)
-    uint64_t SampleClearSeq();  // 집계를 지운 시점의 일련번호. 그 뒤 표본만 집계에 쓴다.
-    // 일련번호가 afterSeq보다 큰 표본 (메모리에 남아 있는 것만)
-    void GetSamplesAfter(uint64_t afterSeq, std::vector<StackSample>& out);
-    // [qpcFrom, qpcTo] 사이에 채집한 표본
-    void GetSamplesIn(uint64_t qpcFrom, uint64_t qpcTo, std::vector<StackSample>& out);
-    size_t CountSamplesIn(uint64_t qpcFrom, uint64_t qpcTo);
-    bool GetSample(uint64_t seq, StackSample& out);
-    // 표본을 레코드로 되돌린다 (기록 파일에 함께 저장하는 용도).
-    void GetSampleRecords(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MqmRecord>& out);
+    // 구간 표시 메시지 ID (0 = 없음). 바꾸면 메모리에 있는 기록으로 구간을 다시 나눈다.
+    void SetMarkMsg(uint32_t message, bool rebuild = false);
+    uint32_t MarkMsg();
+    void GetMarkers(std::vector<Marker>& out);  // 시간순
+    void GetSections(std::vector<Section>& out);  // 시간순. 구간 표시가 하나도 없으면 비어 있다.
+    // [qpcFrom, qpcTo) 사이에 처리를 시작한 것만 모은 집계 / 그 사이에 보낸 것만 모은 송신자 집계.
+    // 메모리에 남아 있는 기록으로 계산한다.
+    void GetStatsIn(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MsgStat>& out);
+    void GetPostStatsIn(uint64_t qpcFrom, uint64_t qpcTo, std::vector<PostStat>& out);
     // 마지막 n칸. firstIndex는 out[0]의 칸 번호 (시각 = firstIndex * 100ms)
     void GetSeries(size_t n, std::vector<Bucket>& out, uint64_t& firstIndex);
     // 마지막 n개의 1초 창. out[i]는 창 firstWin + i 에 있던 메시지별 몫 (창 번호 = 칸 번호 / kWinBuckets).
@@ -171,9 +179,6 @@ public:
     void CopyHistory(std::vector<MqmRecord>& out, const LogFilter& f, size_t maxRows);
     void CopyRange(uint64_t qpcFrom, uint64_t qpcTo, std::vector<MqmRecord>& out);
     void CopyAll(std::vector<MqmRecord>& out);
-
-    // 임계 초과가 생겼으면 그 시각을 돌려주고 플래그를 내린다.
-    bool TakeTrigger(uint64_t& qpc);
 
     // 시간 변환
     int64_t  Freq() const { return m_freq; }
@@ -199,8 +204,10 @@ private:
     void AddWinSpan(uint64_t key, uint64_t startQpc, uint64_t dur);
     void AddOne(const MqmRecord& r);
     void SetDepth(uint64_t qpc, int32_t depth);
-    void PushSample(const StackSample& s);
-    size_t SampleLower(uint64_t qpc) const;  // qpc 이상인 첫 표본의 위치
+    void AddStat(std::map<uint64_t, MsgStat>& stats, const MqmRecord& r) const;
+    void MarkFromRecord(const MqmRecord& r);  // MARK 또는 구간 표시 메시지의 MSG 레코드
+    void InsertMarker(const Marker& m);
+    void RebuildMarkers();
     uint64_t PostQpc(const MqmRecord& r) const;  // 메시지를 보낸 시각 (추정)
     bool FindFrontier(uint64_t& frontier) const;  // 가장 최근에 꺼낸 (큐를 거친) 메시지를 보낸 시각
     void LiveCounts(bool found, uint64_t frontier, std::map<uint32_t, double>& live) const;
@@ -214,10 +221,9 @@ private:
     uint64_t m_thrDurTicks;
 
     std::map<uint64_t, std::vector<uint64_t> > m_stacks;  // MqmStackKey -> c2 위의 호출 주소
-    std::deque<StackSample> m_samples;  // 시간순
-    uint64_t m_sampleSeq, m_sampleClearSeq;
-    StackSample m_pendSample;           // 파일에서 읽는 중인 표본 (조각을 모으는 중)
-    uint32_t m_pendTotal;
+    uint32_t m_markMsg;
+    std::vector<Marker> m_marks;        // 시간순
+    uint32_t m_markDropped;             // 한도를 넘어 앞에서 버린 수 (순번을 이어 가기 위해)
     std::deque<uint64_t> m_dqTimes;  // 최근에 큐에서 꺼낸 posted 메시지의 시각 (큐 깊이 계산용)
     // 성공한 post 수 (시간순). 카운터 표에서 온 것이 없으면 POST 레코드(송신자 추적, 예전 기록 파일)로 채운다.
     struct PostCnt {
@@ -248,6 +254,7 @@ private:
         }
     };
     std::map<PostKey, PostStat> m_posts;
+    void AddPostStat(std::map<PostKey, PostStat>& posts, const MqmRecord& r) const;
 
     std::vector<Bucket> m_buckets;
     uint64_t m_bucketFirst, m_bucketLast;
@@ -258,8 +265,6 @@ private:
     bool     m_winAny;
 
     Totals   m_tot;
-    bool     m_trigPending;
-    uint64_t m_trigQpc;
 };
 
 }  // namespace mqm

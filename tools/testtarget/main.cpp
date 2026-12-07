@@ -10,6 +10,7 @@
 //     bench    : 메시지 1건당 비용을 잰다 (mqm을 붙였을 때의 부담 측정용). 세 번째 인자 = 결과 파일
 //     jam      : 처리(건당 1ms)보다 빨리 서로 다른 메시지 셋을 계속 post해 큐가 한도까지 밀린다.
 //                세 번째 인자 = 실제로 큐에 밀린 수를 0.2초마다 적을 파일 (mqm의 추정값과 비교용)
+//     marks    : 2초마다 구간 표시(WM_APP+30, wParam = 1, 2, 3...)를 post하고, 짝수 구간에서만 WM_APP+1을 몰아서 post
 //     mix      : flood + slow + sent
 //   시나리오를 주지 않으면 메뉴에서 고른다. 초를 주면 그 시간 뒤에 스스로 끝난다.
 #include <windows.h>
@@ -24,6 +25,7 @@
 #define WM_JAM      (WM_APP + 5)   // +5, +6, +7 세 가지를 4:2:1로 보낸다
 #define WM_BENCH    (WM_APP + 8)   // post로 보내는 벤치마크 메시지
 #define WM_BENCH2   (WM_APP + 9)   // 같은 스레드에서 SendMessage로 보내는 벤치마크 메시지
+#define WM_MARK     (WM_APP + 30)  // 구간 표시 (mqm의 "구간 표시 메시지"로 지정해서 쓴다)
 
 enum { ID_FLOOD = 101, ID_SLOW, ID_SENT, ID_IDLE, ID_OVERFLOW, ID_STOP, ID_EXIT };
 #define TIMER_PAINT 2
@@ -75,6 +77,22 @@ static DWORD WINAPI SentThread(LPVOID)
     while (!g_quit) {
         if (g_sent) SendMessageTimeoutW(g_hwnd, WM_SENT, 0, 0, SMTO_NORMAL, 2000, NULL);
         Sleep(20);
+    }
+    return 0;
+}
+
+// 2초마다 구간 표시를 보낸다. 짝수 구간에서는 바로 이어서 WM_FLOOD를 몰아 보내 큐를 밀리게 한다.
+static DWORD WINAPI MarkThread(LPVOID)
+{
+    Sleep(1500);
+    for (int n = 1; !g_quit; n++) {
+        PostMessageW(g_hwnd, WM_MARK, (WPARAM)n, 0);
+        if (n % 2 == 0) {
+            for (int i = 0; i < 6000 && !g_quit; i++) {
+                if (!PostMessageW(g_hwnd, WM_FLOOD, (WPARAM)i, 0)) InterlockedIncrement(&g_nPostFail);
+            }
+        }
+        Sleep(2000);
     }
     return 0;
 }
@@ -307,6 +325,8 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR, int show)
         CloseHandle(CreateThread(NULL, 0, JamLogThread, NULL, 0, NULL));
         CloseHandle(CreateThread(NULL, 0, JamThread, NULL, 0, NULL));
     }
+
+    if (!lstrcmpiW(scenario, L"marks")) CloseHandle(CreateThread(NULL, 0, MarkThread, NULL, 0, NULL));
 
     HANDLE th[3];
     th[0] = CreateThread(NULL, 0, FloodThread, NULL, 0, NULL);

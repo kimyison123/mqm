@@ -1,10 +1,11 @@
 // mqmcli - 콘솔용 모니터. GUI 없이 연결해서 초 단위 요약과 최종 집계를 출력한다.
 //
 //   mqmcli list
-//   mqmcli attach <pid> [tid] [--sec N] [--post] [--sent] [--sysloops] [--nosample] [--noprobe] [--queue]
-//                              [--thr-wait ms] [--thr-dur ms] [--save 파일] [--nocapture] [--graph 접두어]
-//   mqmcli load <파일> [--graph 접두어]
+//   mqmcli attach <pid> [tid] [--sec N] [--post] [--sent] [--sysloops] [--noprobe] [--queue] [--mark ID]
+//                              [--thr-wait ms] [--thr-dur ms] [--save 파일] [--graph 접두어]
+//   mqmcli load <파일> [--mark ID] [--graph 접두어]
 //
+// --mark:  구간 표시 메시지 (예: WM_APP+30, 0x801E). 대상이 이 메시지를 post할 때마다 구간을 나눠 집계한다.
 // --graph: 끝날 때 그래프를 그림 파일(접두어.bmp, 접두어-tip.bmp)로 저장한다. 앱과 같은 코드로 그린다.
 #include <windows.h>
 #include <stdio.h>
@@ -14,7 +15,6 @@
 #include "../../core/targets.h"
 #include "../../core/msgnames.h"
 #include "../../core/format.h"
-#include "../../core/hotspots.h"
 #include "../../core/graphview.h"
 
 using namespace mqm;
@@ -52,54 +52,40 @@ static LONG WINAPI OnCrash(EXCEPTION_POINTERS* ep)
 static bool ByTotalDur(const MsgStat& a, const MsgStat& b) { return a.sumDur > b.sumDur; }
 static bool ByCount(const PostStat& a, const PostStat& b) { return a.count > b.count; }
 
-static bool ByHotCount(const HotSpot& a, const HotSpot& b) { return a.count > b.count; }
-
-static std::wstring BaseOf(const std::wstring& path)
-{
-    size_t slash = path.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? path : path.substr(slash + 1);
-}
-
-// 스택을 한 줄씩 출력한다 (인라인된 함수는 펼치고 mqm 자신의 훅 프레임은 뺀다).
-static void PrintStack(SymbolResolver& sym, const std::vector<uint64_t>& stack, const wchar_t* indent)
-{
-    int shown = 0;
-    for (size_t k = 0; k < stack.size(); k++) {
-        if (stack[k] == 0 || sym.IsHookFrame(stack[k])) continue;
-        SourceChain chain;
-        if (sym.GetSource(stack[k], chain)) {
-            for (size_t c = 0; c < chain.size(); c++)
-                Out(Fmt(L"%ls#%-2d %ls\n", indent, shown++, chain[c].text.c_str()));
-        } else {
-            Out(Fmt(L"%ls#%-2d %ls\n", indent, shown++, sym.Resolve(stack[k]).c_str()));
-        }
-    }
-}
-
-// 오래 걸린 처리 도중에 채집한 스택을 "어느 줄에서 붙잡혀 있었나"로 모아 출력한다.
-static void PrintHotSpots(Monitor& mon)
+// 구간 표시로 나눈 구간마다: 길이, 그동안 처리한 수, 끝날 때 큐에 쌓여 있던 수, 가장 많이 쌓여 있던 메시지.
+static void PrintSections(Monitor& mon)
 {
     Analyzer& an = mon.Data();
-    HotSpotTable table;
-    table.Update(an, mon.Symbols());
-    if (table.Total() == 0) return;
-    std::vector<HotSpot> hot = table.Items();
-    std::sort(hot.begin(), hot.end(), ByHotCount);
-    Out(Fmt(L"\n== 지연 지점 (오래 걸린 처리 도중에 채집한 호출 스택 %ls개) ==\n", FmtCount(table.Total()).c_str()));
-    for (size_t i = 0; i < hot.size() && i < 10; i++) {
-        const HotSpot& h = hot[i];
-        std::wstring where = h.file.empty() ? std::wstring(L"(소스 정보 없음)")
-                                            : Fmt(L"%ls:%u", BaseOf(h.file).c_str(), (unsigned)h.line);
-        Out(Fmt(L"%6ls개 %5.1f%%  %ls  %ls\n", FmtCount(h.count).c_str(), h.count * 100.0 / (double)table.Total(),
-                h.func.c_str(), where.c_str()));
-        if (i < 3 && !h.seqs.empty()) {
-            StackSample s;
-            if (an.GetSample(h.seqs.back(), s)) {
-                Out(Fmt(L"    마지막 표본 (%ls, 시작한 지 %.0f ms째):\n", an.WallTime(s.qpc).c_str(),
-                        s.qpc > s.startQpc ? an.TicksToMs(s.qpc - s.startQpc) : 0.0));
-                PrintStack(mon.Symbols(), s.frames, L"      ");
-            }
+    std::vector<Section> secs;
+    an.GetSections(secs);
+    if (secs.empty()) return;
+    Totals t = an.GetTotals();
+    Out(Fmt(L"\n== 구간 (구간 표시 메시지 %ls, 표시 %u개) ==\n", MsgName(an.MarkMsg()).c_str(),
+            (unsigned)secs.size() - 1));
+    size_t first = secs.size() > 30 ? secs.size() - 30 : 0;
+    for (size_t i = first; i < secs.size(); i++) {
+        const Section& sc = secs[i];
+        uint64_t from = sc.from ? sc.from : t.firstQpc;
+        uint64_t to = sc.to == kOpenEnd ? t.lastQpc : sc.to;
+        std::vector<MsgStat> stats;
+        an.GetStatsIn(sc.from, sc.to, stats);
+        uint64_t done = 0;
+        for (size_t k = 0; k < stats.size(); k++)
+            if (stats[k].type == MQM_REC_MSG) done += stats[k].count;
+        QueueSnapshot q;
+        an.GetQueueSnapshot(sc.to == kOpenEnd ? 0 : sc.to, q);
+        const bool live = sc.to == kOpenEnd && q.liveKnown;
+        uint64_t queued = live ? (uint64_t)q.liveTotal : q.total;
+        std::wstring top;
+        if (!q.items.empty() && queued > 0) {
+            const QueueItem& it = q.items[0];
+            top = Fmt(L"  가장 많이 쌓인 것 %ls %ls건", MsgName(it.message).c_str(),
+                      FmtCount(live ? (uint64_t)it.liveCount : it.count).c_str());
         }
+        Out(Fmt(L"%-16ls 시작 %ls%ls  길이 %7.2f초  처리 %8ls건  끝날 때 큐 %7ls건%ls\n", SectionName(sc).c_str(),
+                sc.marked ? an.WallTime(sc.from).c_str() : L"-", sc.exact ? L"" : L"(추정)",
+                to > from ? an.TicksToMs(to - from) / 1000.0 : 0.0, FmtCount(done).c_str(),
+                FmtCount(queued).c_str(), top.c_str()));
     }
 }
 
@@ -236,7 +222,7 @@ static void PrintSummary(Monitor& mon)
             }
         }
     }
-    PrintHotSpots(mon);
+    PrintSections(mon);
 }
 
 static int CmdList()
@@ -252,13 +238,19 @@ static int CmdList()
     return 0;
 }
 
-static int CmdLoad(const std::wstring& path, const std::wstring& graph)
+static int CmdLoad(const std::wstring& path, uint32_t mark, const std::wstring& graph)
 {
     Monitor mon;
     std::wstring err;
     if (!mon.LoadFile(path, err)) {
         Out(L"오류: " + err + L"\n");
         return 1;
+    }
+    if (mark) {
+        // 기록할 때와 다른 메시지로 구간을 다시 나눠 본다.
+        MonitorConfig cfg = mon.Config();
+        cfg.opt.markMsg = mark;
+        mon.ApplyConfig(cfg);
     }
     Out(Fmt(L"파일: %ls\n대상: %ls (pid %u, tid %u, %d비트)\n", path.c_str(), mon.TargetExe().c_str(), mon.Pid(),
             mon.Tid(), mon.Bits()));
@@ -282,16 +274,18 @@ static int CmdAttach(int argc, wchar_t** argv)
         else if (a == L"--sent") cfg.opt.sent = true;
         else if (a == L"--nosent") cfg.opt.sent = false;
         else if (a == L"--sysloops") cfg.opt.sysLoops = true;
-        else if (a == L"--nosample") cfg.sampleStacks = false;
         else if (a == L"--noprobe") cfg.probeIntervalMs = 0;
-        else if (a == L"--nocapture") cfg.autoCapture = false;
         else if (a == L"--thr-wait" && i + 1 < argc) cfg.thrWaitMs = (uint32_t)_wtoi(argv[++i]);
         else if (a == L"--thr-dur" && i + 1 < argc) cfg.thrDurMs = _wtof(argv[++i]);
         else if (a == L"--save" && i + 1 < argc) savePath = argv[++i];
         else if (a == L"--graph" && i + 1 < argc) graph = argv[++i];
-        else if (a == L"--capdir" && i + 1 < argc) cfg.captureDir = argv[++i];
-        else if (a == L"--pre" && i + 1 < argc) cfg.preSec = _wtoi(argv[++i]);
-        else if (a == L"--post-sec" && i + 1 < argc) cfg.postSec = _wtoi(argv[++i]);
+        else if (a == L"--mark" && i + 1 < argc) {
+            if (!ParseMsgId(argv[++i], cfg.opt.markMsg)) {
+                Out(L"--mark: 메시지 ID를 알 수 없습니다 (예: WM_APP+30, 0x801E).\n");
+                return 2;
+            }
+        }
+        else if (a.compare(0, 2, L"--") == 0) { Out(L"알 수 없는 옵션: " + a + L"\n"); return 2; }
         else if (!pid) pid = (DWORD)_wtoi(argv[i]);
         else if (!tid) tid = (DWORD)_wtoi(argv[i]);
     }
@@ -387,25 +381,13 @@ static int CmdAttach(int argc, wchar_t** argv)
         if (st.targetExited) break;
     }
 
-    std::vector<std::wstring> caps;
-    mon.TakeCaptures(caps);
     if (!savePath.empty()) {
         if (mon.SaveAll(savePath, err)) Out(L"저장: " + savePath + L"\n");
         else Out(L"저장 실패: " + err + L"\n");
     }
-    {
-        LiveStatus st = mon.GetStatus();
-        if (st.sampleCount || st.sampleSumStopUs)
-            Out(Fmt(L"스택 채집: 표본 %ls개, 대상 스레드를 멈춘 시간 합계 %.2f ms (한 번에 최대 %u µs)\n",
-                    FmtCount(st.sampleCount).c_str(), st.sampleSumStopUs / 1000.0, st.sampleMaxStopUs));
-    }
     PrintSummary(mon);  // 심볼 변환이 필요하므로 연결을 끊기 전에 출력한다
     if (!graph.empty()) SaveGraphs(mon, graph, 1200, 420);
     mon.Stop();
-    std::vector<std::wstring> more;
-    mon.TakeCaptures(more);
-    caps.insert(caps.end(), more.begin(), more.end());
-    for (size_t i = 0; i < caps.size(); i++) Out(L"자동 기록: " + caps[i] + L"\n");
     return 0;
 }
 
@@ -416,15 +398,26 @@ int main()
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv || argc < 2) {
-        Out(L"사용법:\n  mqmcli list\n  mqmcli attach <pid> [tid] [--sec N] [--post] [--sent] [--sysloops] [--nosample] [--noprobe] [--queue]\n"
-            L"                [--thr-wait ms] [--thr-dur ms] [--save 파일] [--nocapture] [--graph 접두어]\n"
-            L"  mqmcli load <파일> [--graph 접두어]\n");
+        Out(L"사용법:\n  mqmcli list\n  mqmcli attach <pid> [tid] [--sec N] [--post] [--sent] [--sysloops] [--noprobe] [--queue] [--mark ID]\n"
+            L"                [--thr-wait ms] [--thr-dur ms] [--save 파일] [--graph 접두어]\n"
+            L"  mqmcli load <파일> [--mark ID] [--graph 접두어]\n");
         return 2;
     }
     std::wstring cmd = argv[1];
     if (cmd == L"list") return CmdList();
-    if (cmd == L"load" && argc >= 3)
-        return CmdLoad(argv[2], (argc >= 5 && std::wstring(argv[3]) == L"--graph") ? argv[4] : L"");
+    if (cmd == L"load" && argc >= 3) {
+        uint32_t mark = 0;
+        std::wstring graph;
+        for (int i = 3; i + 1 < argc; i += 2) {
+            std::wstring a = argv[i];
+            if (a == L"--graph") graph = argv[i + 1];
+            else if (a == L"--mark" && !ParseMsgId(argv[i + 1], mark)) {
+                Out(L"--mark: 메시지 ID를 알 수 없습니다 (예: WM_APP+30, 0x801E).\n");
+                return 2;
+            }
+        }
+        return CmdLoad(argv[2], mark, graph);
+    }
     if (cmd == L"attach") return CmdAttach(argc, argv);
     Out(L"알 수 없는 명령입니다.\n");
     return 2;

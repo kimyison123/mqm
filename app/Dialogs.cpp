@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "Dialogs.h"
 #include "../core/session.h"
+#include "../core/msgnames.h"
 
 using namespace mqm;
 
@@ -91,18 +92,22 @@ void CTargetDlg::OnOK()
 // ---------------------------------------------------------------------------------------------
 // 설정
 // ---------------------------------------------------------------------------------------------
+CString MarkMsgText(UINT id)
+{
+    CString s;
+    if (id == 0) return s;
+    if (id >= 0x8000 && id < 0xC000) s.Format(L"WM_APP+%u", id - 0x8000);
+    else if (id >= 0x0400 && id < 0x8000) s.Format(L"WM_USER+%u", id - 0x0400);
+    else s.Format(L"0x%04X", id);
+    return s;
+}
+
 COptionsDlg::COptionsDlg(CWnd* parent, const MonitorConfig& cfg)
     : CDialog(IDD_OPTIONS, parent), m_cfg(cfg)
 {
     m_thrWait = cfg.thrWaitMs;
     m_thrDur = cfg.thrDurMs;
-    m_probeMs = (UINT)(cfg.probeIntervalMs < 0 ? 0 : cfg.probeIntervalMs);
-    m_autoCapture = cfg.autoCapture ? TRUE : FALSE;
-    m_preSec = (UINT)cfg.preSec;
-    m_postSec = (UINT)cfg.postSec;
-    m_sent = cfg.opt.sent ? TRUE : FALSE;
-    m_post = cfg.opt.postTrace ? TRUE : FALSE;
-    m_captureDir = cfg.captureDir.c_str();
+    m_mark = MarkMsgText(cfg.opt.markMsg);
 }
 
 void COptionsDlg::DoDataExchange(CDataExchange* pDX)
@@ -112,28 +117,21 @@ void COptionsDlg::DoDataExchange(CDataExchange* pDX)
     DDV_MinMaxUInt(pDX, m_thrWait, 1, 600000);
     DDX_Text(pDX, IDC_THR_DUR, m_thrDur);
     DDV_MinMaxDouble(pDX, m_thrDur, 0.1, 600000.0);
-    DDX_Text(pDX, IDC_PROBE_MS, m_probeMs);
-    DDV_MinMaxUInt(pDX, m_probeMs, 0, 60000);
-    DDX_Check(pDX, IDC_AUTOCAPTURE, m_autoCapture);
-    DDX_Text(pDX, IDC_PRE_SEC, m_preSec);
-    DDV_MinMaxUInt(pDX, m_preSec, 0, 600);
-    DDX_Text(pDX, IDC_POST_SEC, m_postSec);
-    DDV_MinMaxUInt(pDX, m_postSec, 0, 600);
-    DDX_Check(pDX, IDC_OPT_SENT, m_sent);
-    DDX_Check(pDX, IDC_OPT_POST, m_post);
-    DDX_Text(pDX, IDC_CAPTURE_DIR, m_captureDir);
+    DDX_Text(pDX, IDC_MARK_MSG, m_mark);
 
     if (pDX->m_bSaveAndValidate) {
-        // 프로브는 너무 잦으면 대상에 부담이 된다.
-        if (m_probeMs != 0 && m_probeMs < 20) m_probeMs = 20;
+        uint32_t mark = 0;
+        CString text = m_mark;
+        text.Trim();
+        if (!text.IsEmpty() && (!ParseMsgId((LPCWSTR)text, mark) || mark == 0 || mark > 0xFFFF)) {
+            AfxMessageBox(L"구간 표시 메시지를 알 수 없습니다.\n\nWM_APP+30, WM_USER+5, 0x801E, 32798 같은 꼴로 적으세요. "
+                          L"쓰지 않으려면 비워 두세요.",
+                          MB_ICONWARNING);
+            pDX->PrepareEditCtrl(IDC_MARK_MSG);
+            pDX->Fail();
+        }
         m_cfg.thrWaitMs = m_thrWait;
         m_cfg.thrDurMs = m_thrDur;
-        m_cfg.probeIntervalMs = (int)m_probeMs;
-        m_cfg.autoCapture = m_autoCapture != FALSE;
-        m_cfg.preSec = (int)m_preSec;
-        m_cfg.postSec = (int)m_postSec;
-        m_cfg.opt.sent = m_sent != FALSE;
-        m_cfg.opt.postTrace = m_post != FALSE;
-        m_cfg.captureDir = (LPCWSTR)m_captureDir;
+        m_cfg.opt.markMsg = mark;
     }
 }

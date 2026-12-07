@@ -17,22 +17,25 @@ public static class SmokeWin {
 "@
 
 # 대상, 시나리오, 요약 줄에서 0보다 커야 하는 값 (정규식의 첫 번째 묶음)
-$sample = '스택 채집: 표본 ([\d,]+)개'
 $cases = @(
-    # 기본 설정: 부담 큰 훅(Sent, GETMESSAGE) 없이 측정한다. 300ms짜리 핸들러가 있으므로 스택이 채집되어야 한다.
-    @{ exe = "testtarget"; scenario = "mix";      extra = @();             checks = @('Posted ([\d,]+),', $sample) },
-    @{ exe = "testtarget"; scenario = "slow";     extra = @("--sysloops"); checks = @('Posted ([\d,]+),', $sample) },
+    # 기본 설정: 부담 큰 훅(Sent, GETMESSAGE) 없이 측정한다.
+    @{ exe = "testtarget"; scenario = "mix";      extra = @();             checks = @('Posted ([\d,]+),') },
+    @{ exe = "testtarget"; scenario = "slow";     extra = @("--sysloops"); checks = @('Posted ([\d,]+),') },
     @{ exe = "testtarget"; scenario = "sent";     extra = @("--sent");     checks = @('Sent ([\d,]+),') },
-    # Sent 훅 없이도 다른 스레드가 보낸 메시지 처리(200ms)가 "펌프 안 지연"으로 잡히고 스택이 채집되어야 한다.
-    @{ exe = "testtarget"; scenario = "sentslow"; extra = @();             checks = @('펌프 호출 안에서 지연\)\s+([\d,]+)', $sample) },
-    @{ exe = "testtarget"; scenario = "idle";     extra = @();             checks = @('펌프 밖 ([\d,]+),', $sample) },
+    # Sent 훅 없이도 다른 스레드가 보낸 메시지 처리(200ms)가 "펌프 안 지연"으로 잡혀야 한다.
+    @{ exe = "testtarget"; scenario = "sentslow"; extra = @();             checks = @('펌프 호출 안에서 지연\)\s+([\d,]+)') },
+    @{ exe = "testtarget"; scenario = "idle";     extra = @();             checks = @('펌프 밖 ([\d,]+),') },
     @{ exe = "testtarget"; scenario = "overflow"; extra = @();             checks = @('Posted ([\d,]+),', '한도 초과 ([\d,]+)건\)') },
+    # 구간 나누기: 대상이 2초마다 구간 표시(WM_APP+30)를 보내고 짝수 구간에서만 6,000건을 몰아 보낸다.
+    # 구간이 나뉘고, 몰아 보낸 구간의 처리 건수가 천 단위로 나와야 한다.
+    @{ exe = "testtarget"; scenario = "marks";    extra = @("--mark", "WM_APP+30"); checks = @(
+        '표시 ([\d,]+)개', '구간 \d+\s+시작[^\r\n]*처리\s+(\d,\d{3})건') },
     # 이 도구의 본래 목적: 폭주시키면 어떤 메시지가 얼마나 처리되고, 큐에 쌓여 있고, 어디서 보냈는지가 이름으로 나와야 한다.
     @{ exe = "mqmdemo";    scenario = "flood";    extra = @();             checks = @(
         'Posted\s+WM_APP\+1 \(0x8001\)\s+([\d,]+)', 'WM_APP\+1 \(0x8001\)\s+마지막 시점 추정\s+([\d,]+)건',
         'WM_APP\+1 \(0x8001\)\s+스레드 \d+\s+([\d,]+)건') },
     @{ exe = "mqmdemo";    scenario = "mix";      extra = @("--sent");     checks = @('Posted ([\d,]+),', 'Sent ([\d,]+),', 'Post 호출 ([\d,]+),') },
-    @{ exe = "mqmdemo";    scenario = "slow";     extra = @();             checks = @('Posted ([\d,]+),', $sample) },
+    @{ exe = "mqmdemo";    scenario = "slow";     extra = @();             checks = @('Posted ([\d,]+),') },
     # UI 스레드가 처리기 안에서 다시 post한다. 호출 스택이 깊어서 스택 기록을 확인하기 좋다.
     @{ exe = "mqmdemo";    scenario = "self";     extra = @();             checks = @('Posted ([\d,]+),', 'Post 호출 ([\d,]+),') }
 )
@@ -61,7 +64,7 @@ foreach ($bits in 64, 32) {
             $attachArgs += $tid
         }
         $attachArgs += $case.extra
-        $out = & "$Bin\mqmcli$bits.exe" @attachArgs --sec 5 --post --nocapture 2>&1 | Out-String
+        $out = & "$Bin\mqmcli$bits.exe" @attachArgs --sec 5 --post 2>&1 | Out-String
         $code = $LASTEXITCODE
         Write-Host $out
         if (-not $target.HasExited) { Stop-Process -Id $target.Id -Force }
@@ -92,7 +95,7 @@ foreach ($bits in 64, 32) {
     Remove-Item $file -ErrorAction SilentlyContinue
     $target = Start-Process -FilePath $exe -ArgumentList "jam", "40", "`"$file`"" -PassThru
     Start-Sleep -Seconds 2
-    $out = & "$Bin\mqmcli$bits.exe" attach $target.Id --sec 14 --queue --nocapture --nosample 2>&1 | Out-String
+    $out = & "$Bin\mqmcli$bits.exe" attach $target.Id --sec 14 --queue 2>&1 | Out-String
     $code = $LASTEXITCODE
     if (-not $target.HasExited) { Stop-Process -Id $target.Id -Force }
     if ($code -ne 0) { Write-Host $out; Write-Host "실패: mqmcli 종료 코드 $code"; $failed = $true; continue }

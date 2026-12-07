@@ -21,6 +21,8 @@ const COLORREF kOrange = RGB(0xf4, 0x72, 0x30);
 const COLORREF kAqua = RGB(0x00, 0xb8, 0x94);
 const COLORREF kYellow = RGB(0xf2, 0xa6, 0x00);
 const COLORREF kTipBack = RGB(255, 255, 240);
+const COLORREF kSelBack = RGB(255, 243, 200);  // 고른 구간의 바탕
+const COLORREF kMark = RGB(70, 70, 70);        // 구간 표시 세로줄
 
 const COLORREF kSlotColor[5] = {kBlue, kOrange, kAqua, kYellow, kMagenta};
 const COLORREF kOtherColor = RGB(190, 190, 190);
@@ -57,6 +59,11 @@ void FrameR(HDC dc, const RECT& r, COLORREF c)
 void DashH(HDC dc, int l, int r, int y, COLORREF c)
 {
     for (int x = l; x < r; x += 7) FillR(dc, x, y, x + 4 < r ? x + 4 : r, y + 1, c);
+}
+
+void DashV(HDC dc, int x, int t, int b, COLORREF c)
+{
+    for (int y = t; y < b; y += 6) FillR(dc, x, y, x + 1, y + 4 < b ? y + 4 : b, c);
 }
 
 int TextW(HDC dc, const std::wstring& s)
@@ -104,6 +111,8 @@ GraphView::GraphView()
     : m_rangeSec(60), m_an(NULL), m_first(0), m_winFirst(0), m_others(false), m_dpi(96), m_lineH(16), m_charW(7),
       m_left(0), m_right(0), m_hoverX(-1), m_hoverY(-1)
 {
+    m_selOn = false;
+    m_selFrom = 0;
     for (int i = 0; i < 5; i++) m_slotKey[i] = 0;
     SetRectEmpty(&m_plotsRc);
 }
@@ -119,6 +128,15 @@ void GraphView::Reset()
     m_wins.clear();
     for (int i = 0; i < 5; i++) m_slotKey[i] = 0;
     m_others = false;
+    m_sections.clear();
+    m_selOn = false;
+    m_selFrom = 0;
+}
+
+void GraphView::SetSelection(bool on, uint64_t fromQpc)
+{
+    m_selOn = on;
+    m_selFrom = fromQpc;
 }
 
 uint64_t GraphView::BucketQpc(uint64_t absBucket) const
@@ -131,6 +149,7 @@ void GraphView::Update(Analyzer& an)
     m_an = &an;
     size_t want = m_rangeSec > 0 ? (size_t)m_rangeSec * (1000 / kBucketMs) : 36000;
     an.GetSeries(want, m_series, m_first);
+    an.GetSections(m_sections);
     if (m_series.empty()) {
         m_wins.clear();
         return;
@@ -168,6 +187,33 @@ int64_t GraphView::BucketAtX(int x) const
     int64_t idx = (int64_t)px * (int64_t)total / width - ((int64_t)total - (int64_t)m_series.size());
     if (idx < 0 || idx >= (int64_t)m_series.size()) return -1;
     return idx;
+}
+
+int GraphView::XofQpc(uint64_t qpc) const
+{
+    if (!m_an) return m_left;
+    double ticksPerBucket = (double)m_an->Freq() * kBucketMs / 1000.0;
+    double base = (double)m_an->BaseQpc();
+    return XofBucket(((double)qpc - base) / ticksPerBucket);
+}
+
+uint64_t GraphView::QpcAtX(int x) const
+{
+    size_t total = TotalBuckets();
+    int width = m_right - m_left;
+    int px = x - m_left;
+    if (!m_an || total == 0 || width <= 0 || px < 0 || px >= width) return 0;
+    double pos = ((double)px + 0.5) * (double)total / (double)width - (double)(total - m_series.size());
+    if (pos < 0 || pos >= (double)m_series.size()) return 0;
+    double ticksPerBucket = (double)m_an->Freq() * kBucketMs / 1000.0;
+    return m_an->BaseQpc() + (uint64_t)(((double)m_first + pos) * ticksPerBucket);
+}
+
+const Section* GraphView::SectionAt(uint64_t qpc) const
+{
+    for (size_t i = 0; i < m_sections.size(); i++)
+        if (qpc >= m_sections[i].from && qpc < m_sections[i].to) return &m_sections[i];
+    return NULL;
 }
 
 std::wstring GraphView::EntityName(uint64_t key) const
@@ -382,6 +428,7 @@ void GraphView::DrawByMsg(HDC dc, const RECT& rc)
     {
         double t1 = limit ? 5000.0 : qmax / 2;
         int y1 = p.bottom - (int)(t1 * rowH / qmax);
+        DrawSelection(dc, p);
         FillR(dc, p.left, y1, p.right, y1 + 1, kGrid);
         DrawStack(dc, p, true, qmax);
         if (limit) {
@@ -401,6 +448,7 @@ void GraphView::DrawByMsg(HDC dc, const RECT& rc)
     RECT o = {m_left, y + m_lineH, m_right, y + m_lineH + rowH};
     if (o.bottom <= rc.bottom - axisH + S(2)) {
         TextAt(dc, m_left, y, L"UI 스레드 점유 (메시지별, %)", kInk);
+        DrawSelection(dc, o);
         FillR(dc, o.left, o.bottom - rowH / 2, o.right, o.bottom - rowH / 2 + 1, kGrid);
         DrawStack(dc, o, false, 100.0);
         FrameR(dc, o, kFrame);
@@ -408,7 +456,51 @@ void GraphView::DrawByMsg(HDC dc, const RECT& rc)
         YLabel(dc, o, o.top, m_lineH, S(3), L"100");
         m_plotsRc.bottom = o.bottom;
     }
+    DrawMarkers(dc);
     DrawTimeAxis(dc, m_plotsRc.bottom + S(2));
+}
+
+// 고른 구간의 바탕색. 막대보다 먼저 칠한다.
+void GraphView::DrawSelection(HDC dc, const RECT& p)
+{
+    if (!m_selOn) return;
+    for (size_t i = 0; i < m_sections.size(); i++) {
+        const Section& s = m_sections[i];
+        if (s.from != m_selFrom) continue;
+        int x0 = s.from == 0 ? m_left : XofQpc(s.from);
+        int x1 = s.to == kOpenEnd ? m_right : XofQpc(s.to);
+        if (x1 <= x0) x1 = x0 + 1;
+        FillR(dc, x0, p.top + 1, x1 < p.right ? x1 : p.right, p.bottom - 1, kSelBack);
+        return;
+    }
+}
+
+// 구간 표시: 보낸 시각에 세로줄, 그 옆에 구간 번호. 촘촘하면 줄과 번호를 건너뛴다.
+void GraphView::DrawMarkers(HDC dc)
+{
+    if (m_sections.empty() || IsRectEmpty(&m_plotsRc) || m_series.empty()) return;
+    const uint64_t firstQpc = BucketQpc(m_first);
+    int lastLine = -1000, lastLabelRight = -1000;
+    for (size_t i = 0; i < m_sections.size(); i++) {
+        const Section& s = m_sections[i];
+        if (!s.marked || s.from < firstQpc) continue;  // 그래프 왼쪽 밖
+        int x = XofQpc(s.from);
+        if (x >= m_right) continue;
+        if (x - lastLine < S(3)) continue;
+        lastLine = x;
+        const bool sel = m_selOn && s.from == m_selFrom;
+        if (sel) FillR(dc, x, m_plotsRc.top, x + 1, m_plotsRc.bottom, kMark);
+        else DashV(dc, x, m_plotsRc.top, m_plotsRc.bottom, kMark);
+        std::wstring label = Fmt(L"%u", s.number);
+        int tw = TextW(dc, label);
+        int lx = x + S(3);
+        if (lx < lastLabelRight + S(4) || lx + tw + S(4) > m_right) continue;
+        RECT box = {lx - S(2), m_plotsRc.top + S(2), lx + tw + S(2), m_plotsRc.top + S(2) + m_lineH};
+        FillR(dc, box.left, box.top, box.right, box.bottom, sel ? kMark : kBack);
+        FrameR(dc, box, kMark);
+        TextAt(dc, lx, box.top + S(1), label, sel ? kBack : kInk);
+        lastLabelRight = box.right;
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -465,6 +557,11 @@ void GraphView::HoverByMsg(Tip& tip)
         std::wstring name = s < 5 ? EntityName(m_slotKey[s]) : std::wstring(L"그 밖");
         tip.lines.push_back(Fmt(L"%ls  큐 %ls건 · 점유 %.0f%%", name.c_str(), CountText(q[s]).c_str(), o[s]));
     }
+    const Section* sec = SectionAt(QpcAtX(m_hoverX));
+    if (sec) {
+        const bool sel = m_selOn && sec->from == m_selFrom;
+        tip.lines.push_back(SectionName(*sec) + (sel ? L"  (누르면 전체 보기로)" : L"  (누르면 이 구간만 집계)"));
+    }
 }
 
 bool GraphView::SetHover(int x, int y)
@@ -479,9 +576,7 @@ bool GraphView::SetHover(int x, int y)
 uint64_t GraphView::Click(int x, int y)
 {
     if (!m_an || m_series.empty() || !PtIn(m_plotsRc, x, y)) return 0;
-    int64_t idx = BucketAtX(x);
-    if (idx < 0) return 0;
-    return BucketQpc(m_first + (uint64_t)idx);
+    return QpcAtX(x);
 }
 
 }  // namespace mqm

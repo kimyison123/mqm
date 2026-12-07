@@ -4,6 +4,7 @@
 namespace {
 
 const UINT_PTR kRefreshTimer = 1;
+const UINT_PTR kStartTimer = 2;  // 명령줄에서 시나리오를 늦게 시작할 때
 const DWORD kRefreshMs = 100;
 const UINT kRunButton[SC_COUNT] = { IDC_FLOOD_RUN, IDC_SLOW_RUN, IDC_SENT_RUN, IDC_IDLE_RUN, IDC_SELF_RUN };
 
@@ -60,8 +61,9 @@ BOOL CDemoDlg::OnInitDialog()
 void CDemoDlg::OnTargetReady()
 {
     CString info;
-    info.Format(L"PID %u · 대상 스레드 %u · %d비트   —   mqm에서 「mqm 데모 - 대상 창」을 골라 연결하세요.",
-                ::GetCurrentProcessId(), g_demo.targetTid, (int)(sizeof(void*) * 8));
+    info.Format(L"PID %u · 대상 스레드 %u · %d비트   —   mqm에서 「mqm 데모 - 대상 창」을 골라 연결하세요.   "
+                L"구간 표시 메시지: WM_APP+%d (시작·정지할 때마다 보냄)",
+                ::GetCurrentProcessId(), g_demo.targetTid, (int)(sizeof(void*) * 8), (int)(WM_DEMO_MARK - WM_APP));
     SetDlgItemText(IDC_PIDINFO, info);
 
     Log(L"준비됨. 메시지는 아래 「대상 창」으로 보냅니다.");
@@ -100,6 +102,11 @@ void CDemoDlg::OnTimer(UINT_PTR nIDEvent)
 {
     if (nIDEvent == kRefreshTimer) {
         RefreshUi();
+        return;
+    }
+    if (nIDEvent == kStartTimer) {
+        KillTimer(kStartTimer);
+        RunScenario(m_pending);
         return;
     }
     CDialog::OnTimer(nIDEvent);
@@ -230,6 +237,7 @@ void CDemoDlg::OnBurstSend()
     ReadParams();
     int count = ReadInt(IDC_BURST_COUNT, 1, 1000000);
     InterlockedExchange(&g_demo.drain, 0);
+    DemoPostMark();  // 여기부터 새 구간
 
     LONG64 ok = 0, fail = 0;
     for (int i = 0; i < count; i++) {
@@ -264,9 +272,14 @@ void CDemoDlg::OnReset()
     RefreshUi();
 }
 
-void CDemoDlg::RunScenario(LPCWSTR name)
+void CDemoDlg::RunScenario(LPCWSTR name, int delaySec)
 {
     if (!name) return;
+    if (delaySec > 0) {
+        m_pending = name;
+        SetTimer(kStartTimer, (UINT)delaySec * 1000, NULL);
+        return;
+    }
     bool mix = !_wcsicmp(name, L"mix");
     if (!_wcsicmp(name, L"burst")) {
         OnBurstSend();
