@@ -189,13 +189,13 @@ void CMainFrame::CreateLists()
     m_listStats.Create(style, r, this, IDC_LIST_STATS);
     m_listStats.SetExtendedStyle(ex);
     m_listStats.SetFont(&m_font);
-    m_listStats.InsertColumn(0, L"메시지", LVCFMT_LEFT, Dpi(330));
-    m_listStats.InsertColumn(1, L"처리한 건수", LVCFMT_RIGHT, Dpi(110));
-    m_listStats.InsertColumn(2, L"초당", LVCFMT_RIGHT, Dpi(90));
-    m_listStats.InsertColumn(3, L"큐에 쌓인 수", LVCFMT_RIGHT, Dpi(120));
-    m_listStats.InsertColumn(4, L"평균 처리(ms)", LVCFMT_RIGHT, Dpi(110));
-    m_listStats.InsertColumn(5, L"최대 처리(ms)", LVCFMT_RIGHT, Dpi(110));
-    m_listStats.InsertColumn(6, L"최대 대기(ms)", LVCFMT_RIGHT, Dpi(110));
+    m_listStats.InsertColumn(0, L"메시지", LVCFMT_LEFT, Dpi(240));
+    m_listStats.InsertColumn(1, L"처리한 건수", LVCFMT_RIGHT, Dpi(100));
+    m_listStats.InsertColumn(2, L"초당", LVCFMT_RIGHT, Dpi(80));
+    m_listStats.InsertColumn(3, L"큐에 쌓인 수", LVCFMT_RIGHT, Dpi(110));
+    m_listStats.InsertColumn(4, L"평균 처리(ms)", LVCFMT_RIGHT, Dpi(105));
+    m_listStats.InsertColumn(5, L"최대 처리(ms)", LVCFMT_RIGHT, Dpi(105));
+    m_listStats.InsertColumn(6, L"최대 대기(ms)", LVCFMT_RIGHT, Dpi(105));
 
     m_listPost.Create(style, r, this, IDC_LIST_POST);
     m_listPost.SetExtendedStyle(ex);
