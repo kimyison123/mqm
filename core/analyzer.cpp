@@ -490,12 +490,12 @@ void Analyzer::GetMarkers(std::vector<Marker>& out)
     AutoLock lk(m_lock);
     out = m_marks;
     // 보낸 쪽이 wParam에 번호를 실어 보냈으면 그 값을 구간 번호로 쓴다. 번호로 보이지 않으면(포인터 등) 순번을 쓴다.
-    bool any = false, small = true;
+    bool any = false, numeric = true;
     for (size_t i = 0; i < out.size(); i++) {
         if (out[i].wParam != 0) any = true;
-        if (out[i].wParam >= 1000000) small = false;
+        if (out[i].wParam >= 1000000) numeric = false;
     }
-    const bool useW = any && small;
+    const bool useW = any && numeric;
     for (size_t i = 0; i < out.size(); i++)
         out[i].number = useW ? (uint32_t)out[i].wParam : m_markDropped + (uint32_t)i + 1;
 }
