@@ -45,7 +45,9 @@ BOOL CDemoDlg::OnInitDialog()
     SetDlgItemText(IDC_FLOOD_COST, L"1.0");
     SetDlgItemInt(IDC_FLOOD_THREADS, 3, FALSE);
     SetDlgItemInt(IDC_FLOOD_KINDS, 3, FALSE);
-    SetDlgItemInt(IDC_BURST_COUNT, 15000, FALSE);
+    // 큐 한도(레지스트리 값, 기본 10,000)의 1.5배를 보내 한도를 넘기게 한다.
+    SetDlgItemInt(IDC_BURST_COUNT, (UINT)g_demo.queueLimit * 3 / 2, FALSE);
+    SetDlgItemText(IDC_BURST_HINT, CDashWnd::Comma(g_demo.queueLimit) + L"건을 넘으면 실패");
     SetDlgItemInt(IDC_SLOW_MS, 300, FALSE);
     SetDlgItemInt(IDC_SLOW_PERIOD, 500, FALSE);
     SetDlgItemInt(IDC_SENT_MS, 100, FALSE);

@@ -113,6 +113,7 @@ GraphView::GraphView()
 {
     m_selOn = false;
     m_selFrom = 0;
+    m_queueLimit = MQM_POST_LIMIT_DEFAULT;
     for (int i = 0; i < 5; i++) m_slotKey[i] = 0;
     SetRectEmpty(&m_plotsRc);
 }
@@ -150,6 +151,7 @@ void GraphView::Update(Analyzer& an)
     size_t want = m_rangeSec > 0 ? (size_t)m_rangeSec * (1000 / kBucketMs) : 36000;
     an.GetSeries(want, m_series, m_first);
     an.GetSections(m_sections);
+    m_queueLimit = an.QueueLimit();
     if (m_series.empty()) {
         m_wins.clear();
         return;
@@ -418,25 +420,27 @@ void GraphView::DrawByMsg(HDC dc, const RECT& rc)
         for (size_t k = 0; k < m_wins[i].size(); k++) t += m_wins[i][k].queued;
         if (t > maxQ) maxQ = t;
     }
-    const bool limit = maxQ >= 4000.0;
-    double qmax = limit ? 12000.0 : NiceCeil(maxQ < 10.0 ? 10.0 : maxQ);
-    if (limit && maxQ > 12000.0) qmax = NiceCeil(maxQ);
+    // 큐 한도의 40%를 넘으면 한도 선을 함께 그린다 (한도는 대상 PC의 레지스트리 값, 기본 10,000).
+    const double cap = (double)m_queueLimit;
+    const bool limit = maxQ >= cap * 0.4;
+    double qmax = limit ? cap * 1.2 : NiceCeil(maxQ < 10.0 ? 10.0 : maxQ);
+    if (limit && maxQ > qmax) qmax = NiceCeil(maxQ);
 
     RECT p = {m_left, y + m_lineH, m_right, y + m_lineH + rowH};
     m_plotsRc = p;
     TextAt(dc, m_left, y, L"큐에 쌓인 메시지 (메시지별, 건)", kInk);
     {
-        double t1 = limit ? 5000.0 : qmax / 2;
+        double t1 = limit ? cap / 2 : qmax / 2;
         int y1 = p.bottom - (int)(t1 * rowH / qmax);
         DrawSelection(dc, p);
         FillR(dc, p.left, y1, p.right, y1 + 1, kGrid);
         DrawStack(dc, p, true, qmax);
         if (limit) {
-            int y2 = p.bottom - (int)(10000.0 * rowH / qmax);
+            int y2 = p.bottom - (int)(cap * rowH / qmax);
             DashH(dc, p.left, p.right, y2, kInk2);
-            TextRight(dc, p.right - S(4), y2 + 1, L"큐 한도 10,000", kInk2);
-            YLabel(dc, p, y2, m_lineH, S(3), L"10,000");
-            if (rowH >= m_lineH * 3) YLabel(dc, p, y1, m_lineH, S(3), L"5,000");
+            TextRight(dc, p.right - S(4), y2 + 1, L"큐 한도 " + CountText(cap), kInk2);
+            YLabel(dc, p, y2, m_lineH, S(3), CountText(cap));
+            if (rowH >= m_lineH * 3) YLabel(dc, p, y1, m_lineH, S(3), CountText(t1));
         } else {
             YLabel(dc, p, p.top, m_lineH, S(3), CountText(qmax));
             if (rowH >= m_lineH * 3) YLabel(dc, p, y1, m_lineH, S(3), CountText(t1));

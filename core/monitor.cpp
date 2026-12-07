@@ -45,6 +45,7 @@ bool Monitor::Start(DWORD pid, DWORD tid, const MonitorConfig& cfg, std::wstring
     m_an.SetThresholds(cfg.thrWaitMs, cfg.thrDurMs);
     m_an.Reset(QpcFreq(), baseQpc, baseWall, cfg.historyCap);
     m_an.SetMarkMsg(cfg.opt.markMsg);
+    m_an.SetQueueLimit(MqmPostMessageLimit());  // 대상과 같은 PC이므로 이 값이 대상에 적용되는 한도다
     m_sym.AttachLive(m_sess.ProcessHandle());
 
     {
@@ -221,7 +222,7 @@ void Monitor::ThreadLoop()
             size_t out;
             {
                 AutoLock lk(m_lock);
-                // 큐 한도(10,000)보다 훨씬 많이 꺼냈는데도 안 왔으면 잃은 것으로 본다.
+                // 큐 한도보다 훨씬 많이 꺼냈는데도 안 왔으면 잃은 것으로 본다.
                 int64_t dqNow = ReadI64(&h->dequeueCount);
                 while (!m_probes.empty() && dqNow - m_probes.front().postCount > 30000) m_probes.pop_front();
                 out = m_probes.size();
@@ -244,7 +245,7 @@ void Monitor::ThreadLoop()
                 } else if (e == ERROR_NOT_ENOUGH_QUOTA) {
                     // 프로브조차 넣을 수 없다 = 지금 큐가 한도까지 차 있다.
                     m_queueFull = true;
-                    m_an.NoteDepth(po.postQpc, kQueueLimit);
+                    m_an.NoteDepth(po.postQpc, (int32_t)m_an.QueueLimit());
                 }
             }
         }
@@ -261,6 +262,7 @@ void Monitor::FillLog(LogData& d, std::vector<MqmRecord>& recs)
     d.tid = m_tid;
     d.bits = (uint32_t)m_bits;
     m_an.GetThresholds(d.thrWaitMs, d.thrDurMs);
+    d.queueLimit = m_an.QueueLimit();
     d.exe = m_exe;
     d.recs.swap(recs);
     if (!d.recs.empty()) {
@@ -356,6 +358,7 @@ bool Monitor::LoadFile(const std::wstring& path, std::wstring& err)
         }
     }
     m_an.Reset(d.qpcFreq, base, wall, d.recs.size() + 1000);
+    m_an.SetQueueLimit(d.queueLimit);  // 기록한 PC의 한도. 예전 파일에는 없으므로 그때는 기본값(10,000)
     if (!d.recs.empty()) m_an.Add(d.recs.data(), d.recs.size(), 0);
     // 구간 표시: 기록에 보낸 순간(MARK)이 들어 있으면 그 메시지로, 없으면 지금 설정한 메시지로 구간을 다시 나눈다.
     uint32_t mark = m_an.MarkMsg();

@@ -9,7 +9,7 @@ const size_t kBucketCap = 36000;  // 100ms x 36000 = 1시간
 enum { F_BUSY = 0, F_SENT = 1, F_GAP = 2, F_SLOW = 3 };
 const size_t kWinCap = kBucketCap / kWinBuckets;
 const uint32_t kTimeSlackMs = 16;       // MSG.time의 단위
-const size_t kDqTimesCap = 100000;      // 큐 한도(10,000)보다 넉넉하게
+const size_t kDqTimesCap = 100000;      // 큐 한도(기본 10,000)보다 넉넉하게
 const size_t kPostCntCap = 300000;      // 메모리에 유지할 post 수 기록
 const size_t kMarkCap = 2000;           // 메모리에 유지할 구간 표시 수
 
@@ -33,8 +33,8 @@ void ClearBucket(Bucket& b)
 }  // namespace
 
 Analyzer::Analyzer()
-    : m_freq(1), m_baseQpc(0), m_baseWall(0), m_thrWaitMs(200), m_thrDurMs(50), m_thrDurTicks(0),
-      m_markMsg(0), m_markDropped(0), m_cntStartQpc(0), m_cntNative(false), m_histCap(0), m_histHead(0),
+    : m_freq(1), m_baseQpc(0), m_baseWall(0), m_thrWaitMs(200), m_queueLimit(MQM_POST_LIMIT_DEFAULT),
+      m_thrDurMs(50), m_thrDurTicks(0), m_markMsg(0), m_markDropped(0), m_cntStartQpc(0), m_cntNative(false), m_histCap(0), m_histHead(0),
       m_histCount(0), m_bucketFirst(0), m_bucketLast(0), m_bucketAny(false), m_winFirst(0), m_winLast(0),
       m_winAny(false)
 {
@@ -101,6 +101,18 @@ void Analyzer::SetThresholds(uint32_t waitMs, double durMs)
     m_thrWaitMs = waitMs;
     m_thrDurMs = durMs;
     m_thrDurTicks = (uint64_t)(durMs * (double)m_freq / 1000.0);
+}
+
+void Analyzer::SetQueueLimit(uint32_t limit)
+{
+    AutoLock lk(m_lock);
+    m_queueLimit = limit ? limit : MQM_POST_LIMIT_DEFAULT;
+}
+
+uint32_t Analyzer::QueueLimit()
+{
+    AutoLock lk(m_lock);
+    return m_queueLimit;
 }
 
 void Analyzer::GetThresholds(uint32_t& waitMs, double& durMs)

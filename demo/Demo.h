@@ -8,6 +8,7 @@
 #pragma once
 
 #include "resource.h"
+#include "../shared/mqm_limit.h"
 
 // 시나리오가 쓰는 메시지. post하는 메시지의 lParam은 보낸 시각(GetTickCount)이다.
 #define WM_DEMO_FLOOD (WM_APP + 1)  // 폭주: WM_APP+1 ~ +4 (종류 0~3). 종류 3은 PostThreadMessage로 보낸다
@@ -22,7 +23,6 @@
 #define DEMO_FLOOD_KINDS   4
 #define DEMO_FLOOD_THREADS 8
 
-#define DEMO_QUEUE_LIMIT 10000      // 스레드당 posted 메시지 한도 (Windows 기본값)
 #define DEMO_TARGET_CLASS L"MqmDemoTarget"
 
 enum Scenario { SC_FLOOD = 0, SC_SLOW, SC_SENT, SC_IDLE, SC_SELF, SC_COUNT };
@@ -33,6 +33,7 @@ struct DemoState {
     DWORD targetTid;                     // 대상 창의 UI 스레드
     RECT  targetRect;                    // 대상 창을 띄울 위치 (화면 좌표)
     HANDLE targetReady;                  // 대상 창이 만들어지면 신호
+    LONG  queueLimit;                    // 스레드당 posted 메시지 한도 (레지스트리 값, 기본 10,000)
 
     volatile LONG quit;
     volatile LONG on[SC_COUNT];

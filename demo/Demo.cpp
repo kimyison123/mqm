@@ -206,6 +206,7 @@ BOOL CDemoApp::InitInstance()
     InitCommonControlsEx(&icc);
 
     CWinApp::InitInstance();
+    g_demo.queueLimit = (LONG)MqmPostMessageLimit();
 
     // 조작판: 모달이 아닌 대화 상자를 메인 창으로 쓴다.
     CDemoDlg* dlg = new CDemoDlg;  // 창이 파괴될 때 스스로 삭제된다

@@ -179,8 +179,9 @@ void CDashWnd::Draw(CDC& dc, const CRect& rc)
     }
 
     // 2행: 밀린 수 / 대기 시간 / 화면 반응
-    LONG64 pct = m_d.backlog * 100 / DEMO_QUEUE_LIMIT;
-    sub.Format(L"한도 10,000건의 %lld%%%s", pct, m_d.draining ? L" · 비우는 중" : L"");
+    const LONG64 limit = g_demo.queueLimit > 0 ? g_demo.queueLimit : 10000;
+    LONG64 pct = m_d.backlog * 100 / limit;
+    sub.Format(L"한도 %s건의 %lld%%%s", (LPCWSTR)Comma(limit), pct, m_d.draining ? L" · 비우는 중" : L"");
     COLORREF back = kTile, color = kValue;
     if (pct >= 95) { back = kTileBad; color = kRed; }
     else if (pct >= 30) { back = kTileWarn; color = kOrange; }
@@ -272,7 +273,8 @@ void CDashWnd::Chart(CDC& dc, const CRect& r)
         if (m_hist[i].backlog > maxBack) maxBack = m_hist[i].backlog;
         if (m_hist[i].latencyMs > maxLat) maxLat = m_hist[i].latencyMs;
     }
-    double scaleBack = maxBack >= 5000 ? 12000.0 : NiceCeil(maxBack > 1000 ? (double)maxBack : 1000.0);
+    const double queueLimit = g_demo.queueLimit > 0 ? (double)g_demo.queueLimit : 10000.0;
+    double scaleBack = maxBack >= queueLimit / 2 ? queueLimit * 1.2 : NiceCeil(maxBack > 1000 ? (double)maxBack : 1000.0);
     double scaleLat = NiceCeil(maxLat > 100 ? (double)maxLat : 100.0);
 
     int n = (int)m_hist.size();
@@ -331,15 +333,15 @@ void CDashWnd::Chart(CDC& dc, const CRect& r)
     #undef SAMPLE_X
 
     // 큐 한도선
-    if (scaleBack >= (double)DEMO_QUEUE_LIMIT) {
-        int y = plot.bottom - 1 - (int)((double)DEMO_QUEUE_LIMIT / scaleBack * h);
+    if (scaleBack >= queueLimit) {
+        int y = plot.bottom - 1 - (int)(queueLimit / scaleBack * h);
         CPen limitPen(PS_DOT, 1, kRed);
         CPen* op = dc.SelectObject(&limitPen);
         dc.MoveTo(plot.left, y);
         dc.LineTo(plot.right, y);
         dc.SelectObject(op);
         dc.SetTextColor(kRed);
-        dc.TextOut(plot.left + Dpi(4), y - lh, CString(L"큐 한도 10,000"));
+        dc.TextOut(plot.left + Dpi(4), y - lh, L"큐 한도 " + Comma((LONG64)queueLimit));
     }
 
     CBrush frame(kFrame);

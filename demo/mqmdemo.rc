@@ -28,7 +28,7 @@ BEGIN
     GROUPBOX        "② 한꺼번에 보내기 - WM_APP+1을 한 번에 post",IDC_STATIC,7,57,236,30
     LTEXT           "건수",IDC_STATIC,14,70,52,10
     EDITTEXT        IDC_BURST_COUNT,66,68,34,13,ES_AUTOHSCROLL | ES_NUMBER
-    LTEXT           "10,000건을 넘으면 실패",IDC_STATIC,108,70,88,10,WS_DISABLED
+    LTEXT           "10,000건을 넘으면 실패",IDC_BURST_HINT,108,70,88,10,WS_DISABLED
     PUSHBUTTON      "보내기",IDC_BURST_SEND,200,68,36,13
 
     GROUPBOX        "③ 느린 핸들러 - WM_APP+5 처리가 오래 걸림",IDC_STATIC,7,91,236,30

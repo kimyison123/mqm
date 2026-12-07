@@ -622,7 +622,7 @@ void CMainFrame::UpdateInfo()
     if (st.running && !st.targetExited) {
         if (st.queueFull) {
             line2 = Fmt(L"큐가 가득 참 (한도 %ls건) - 지금 보내는 PostMessage는 실패합니다",
-                        FmtCount((uint64_t)kQueueLimit).c_str());
+                        FmtCount((uint64_t)an.QueueLimit()).c_str());
         } else {
             // 지금 값: 대상 안에서 성공한 post 수로 추정한다 (다른 프로세스가 보낸 것은 못 센다).
             int64_t liveTotal = 0;

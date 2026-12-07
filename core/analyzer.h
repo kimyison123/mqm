@@ -3,6 +3,7 @@
 
 #include "util.h"
 #include "../shared/mqm_shared.h"
+#include "../shared/mqm_limit.h"
 #include <deque>
 #include <map>
 
@@ -136,6 +137,9 @@ public:
     void ClearStats();  // 이력과 시계열은 두고 집계만 지운다
     void SetThresholds(uint32_t waitMs, double durMs);
     void GetThresholds(uint32_t& waitMs, double& durMs);
+    // 스레드당 posted 메시지 한도 (대상 PC의 레지스트리 값. 기록 파일은 저장할 때의 값)
+    void SetQueueLimit(uint32_t limit);
+    uint32_t QueueLimit();
 
     void Add(const MqmRecord* recs, size_t n, uint64_t lost);
     void Tick(uint64_t nowQpc);  // 레코드가 없어도 시계열을 현재 시각까지 전진시킨다
@@ -217,6 +221,7 @@ private:
     uint64_t m_baseQpc;
     uint64_t m_baseWall;
     uint32_t m_thrWaitMs;
+    uint32_t m_queueLimit;
     double   m_thrDurMs;
     uint64_t m_thrDurTicks;
 

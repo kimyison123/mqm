@@ -159,6 +159,7 @@ static void PrintSummary(Monitor& mon)
     Out(Fmt(L"구간 %.1f초, 최대 대기 %u ms, 최대 처리 %ls ms, 최대 큐 깊이 %d, 임계 초과 %ls건, post 실패 %ls건 (한도 초과 %ls건)\n",
             span / 1000.0, t.maxWaitMs, FmtMs(an.TicksToMs(t.maxDur)).c_str(), t.maxDepth,
             FmtCount(t.overCount).c_str(), FmtCount(t.postFail).c_str(), FmtCount(t.postQuota).c_str()));
+    Out(Fmt(L"큐 한도 %ls건 (레지스트리 USERPostMessageLimit, 없으면 10,000)\n", FmtCount(an.QueueLimit()).c_str()));
 
     std::vector<MsgStat> stats;
     an.GetStats(stats);

@@ -19,7 +19,7 @@ public static class SmokeWin {
 # 대상, 시나리오, 요약 줄에서 0보다 커야 하는 값 (정규식의 첫 번째 묶음)
 $cases = @(
     # 기본 설정: 부담 큰 훅(Sent, GETMESSAGE) 없이 측정한다.
-    @{ exe = "testtarget"; scenario = "mix";      extra = @();             checks = @('Posted ([\d,]+),') },
+    @{ exe = "testtarget"; scenario = "mix";      extra = @();             checks = @('Posted ([\d,]+),', '큐 한도 ([\d,]+)건') },
     @{ exe = "testtarget"; scenario = "slow";     extra = @("--sysloops"); checks = @('Posted ([\d,]+),') },
     @{ exe = "testtarget"; scenario = "sent";     extra = @("--sent");     checks = @('Sent ([\d,]+),') },
     # Sent 훅 없이도 다른 스레드가 보낸 메시지 처리(200ms)가 "펌프 안 지연"으로 잡혀야 한다.

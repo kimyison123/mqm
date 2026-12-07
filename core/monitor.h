@@ -10,7 +10,6 @@
 
 namespace mqm {
 
-const int kQueueLimit = 10000;  // 스레드당 posted 메시지 한도 (Windows 기본값)
 
 struct MonitorConfig {
     SessionOptions opt;

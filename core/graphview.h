@@ -61,6 +61,7 @@ private:
     uint64_t m_slotKey[5];          // 색 자리마다 맡은 메시지 (0 = 비어 있음)
     bool     m_others;
     std::vector<Section> m_sections;
+    uint32_t m_queueLimit;  // 큐 한도 (한도 선을 그리는 높이)
     bool     m_selOn;
     uint64_t m_selFrom;
 

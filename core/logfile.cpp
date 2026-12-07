@@ -24,6 +24,7 @@ struct FileHdr {
 
 const char kMagic[8] = {'M', 'Q', 'M', 'L', 'O', 'G', 0, 0};
 const uint32_t kVersion = 1;
+const char kLimitTag[4] = {'Q', 'L', 'I', 'M'};  // 부가 표 뒤에 붙는 큐 한도 (예전 파일에는 없다)
 const uint32_t kSourceV2 = 0x80000000u;  // sourceCount의 최상위 비트: 항목에 인라인 여부와 표시 글이 있다
 
 void Put(std::vector<char>& b, const void* p, size_t n)
@@ -141,6 +142,10 @@ bool SaveLog(const std::wstring& path, const LogData& d, std::wstring& err)
         Put(tail, &inl, 4);
         PutStr(tail, s.text);
     }
+    if (d.queueLimit) {
+        Put(tail, kLimitTag, 4);
+        Put(tail, &d.queueLimit, 4);
+    }
 
     bool ok = WriteAll(h, &fh, sizeof(fh));
     if (ok && !d.recs.empty()) ok = WriteAll(h, d.recs.data(), d.recs.size() * sizeof(MqmRecord));
@@ -249,6 +254,9 @@ bool LoadLog(const std::wstring& path, LogData& d, std::wstring& err)
         }
         if (r.ok) d.sources.push_back(std::make_pair(addr, s));
     }
+    char tag[4];
+    uint32_t limit = 0;
+    if (r.Get(tag, 4) && r.Get(&limit, 4) && memcmp(tag, kLimitTag, 4) == 0) d.queueLimit = limit;
     // 부가 표가 깨졌어도 레코드는 쓸 수 있으므로 성공으로 본다.
     return true;
 }
