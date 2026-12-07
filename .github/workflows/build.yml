@@ -66,24 +66,16 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist\mqm | Out-Null
-          # testtarget은 동작 확인용이라 배포하지 않는다
-          Get-ChildItem bin\Release\* -Include *.exe, *.dll -Exclude testtarget* | Copy-Item -Destination dist\mqm\
+          # testtarget은 동작 확인용이라 배포하지 않는다. 디버그 심볼(.pdb)은 exe 옆에 같이 넣는다.
+          Get-ChildItem bin\Release\* -Include *.exe, *.dll, *.pdb -Exclude testtarget* | Copy-Item -Destination dist\mqm\
           Copy-Item README.md dist\mqm\
           Copy-Item third_party\minhook\LICENSE.txt dist\mqm\LICENSE-MinHook.txt
-          New-Item -ItemType Directory -Force dist\symbols | Out-Null
-          Copy-Item bin\Release\*.pdb dist\symbols\
           Get-ChildItem dist -Recurse -File | Select-Object FullName, Length
 
       - uses: actions/upload-artifact@v5
         with:
           name: mqm
           path: dist/mqm
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@v5
-        with:
-          name: mqm-symbols
-          path: dist/symbols
           if-no-files-found: error
 
   release:
@@ -112,6 +104,5 @@ jobs:
             *) echo "버전은 v로 시작해야 합니다 (예: v0.1.0): $VERSION"; exit 1 ;;
           esac
           (cd dist && mv mqm "mqm-$VERSION" && zip -r "../mqm-$VERSION.zip" "mqm-$VERSION")
-          (cd dist/mqm-symbols && zip -r "../../mqm-$VERSION-symbols.zip" .)
-          gh release create "$VERSION" "mqm-$VERSION.zip" "mqm-$VERSION-symbols.zip" \
+          gh release create "$VERSION" "mqm-$VERSION.zip" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "mqm $VERSION" --generate-notes
