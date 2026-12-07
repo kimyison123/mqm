@@ -36,6 +36,11 @@ BOOL CDemoDlg::OnInitDialog()
 {
     CDialog::OnInitDialog();
 
+    SetIcon(AfxGetApp()->LoadIcon(IDR_MAINFRAME), TRUE);
+    HICON iconSm = (HICON)::LoadImage(AfxGetInstanceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON,
+                                      ::GetSystemMetrics(SM_CXSMICON), ::GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+    if (iconSm) SetIcon(iconSm, FALSE);
+
     SetDlgItemInt(IDC_FLOOD_RATE, 3000, FALSE);
     SetDlgItemText(IDC_FLOOD_COST, L"1.0");
     SetDlgItemInt(IDC_FLOOD_THREADS, 3, FALSE);

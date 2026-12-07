@@ -55,6 +55,7 @@ void CSourceWnd::ShowStacks(SymbolResolver* sym, const std::vector<StackView>& v
         wc.lpfnWndProc = ::DefWindowProc;
         wc.hInstance = AfxGetInstanceHandle();
         wc.hCursor = ::LoadCursor(NULL, IDC_ARROW);
+        wc.hIcon = AfxGetApp()->LoadIcon(IDR_MAINFRAME);
         wc.hbrBackground = (HBRUSH)(COLOR_3DFACE + 1);
         wc.lpszClassName = MQM_SOURCE_WND_CLASS;
         if (!AfxRegisterClass(&wc)) return;

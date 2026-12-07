@@ -60,7 +60,7 @@ BOOL CTargetWnd::CreateTarget(const RECT& rc)
     wc.lpfnWndProc = ::DefWindowProc;
     wc.hInstance = AfxGetInstanceHandle();
     wc.hCursor = ::LoadCursor(NULL, IDC_ARROW);
-    wc.hIcon = ::LoadIcon(NULL, IDI_APPLICATION);
+    wc.hIcon = AfxGetApp()->LoadIcon(IDR_MAINFRAME);
     wc.lpszClassName = DEMO_TARGET_CLASS;
     if (!AfxRegisterClass(&wc)) return FALSE;
 

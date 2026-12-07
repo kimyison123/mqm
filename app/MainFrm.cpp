@@ -96,13 +96,18 @@ BOOL CMainFrame::CreateFrame()
 {
     LoadConfig();
     LPCTSTR cls = AfxRegisterWndClass(0, ::LoadCursor(NULL, IDC_ARROW), (HBRUSH)(COLOR_BTNFACE + 1),
-                                      ::LoadIcon(NULL, IDI_APPLICATION));
+                                      AfxGetApp()->LoadIcon(IDR_MAINFRAME));
     return Create(cls, L"mqm", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CRect(60, 60, 1260, 860));
 }
 
 int CMainFrame::OnCreate(LPCREATESTRUCT lpCreateStruct)
 {
     if (CFrameWnd::OnCreate(lpCreateStruct) == -1) return -1;
+
+    // 제목 표시줄과 작업 표시줄의 작은 아이콘은 큰 것을 줄이지 않고 그 크기로 그린 것을 쓴다.
+    HICON iconSm = (HICON)::LoadImage(AfxGetInstanceHandle(), MAKEINTRESOURCE(IDR_MAINFRAME), IMAGE_ICON,
+                                      ::GetSystemMetrics(SM_CXSMICON), ::GetSystemMetrics(SM_CYSMICON), LR_SHARED);
+    if (iconSm) SetIcon(iconSm, FALSE);
 
     {
         CClientDC dc(this);

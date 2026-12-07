@@ -1,6 +1,9 @@
 // resource.h - 리소스와 명령 ID
 #pragma once
 
+// 아이콘
+#define IDR_MAINFRAME           100
+
 // 대화 상자
 #define IDD_TARGET              101
 #define IDD_OPTIONS             102

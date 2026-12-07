@@ -6,6 +6,9 @@
 
 LANGUAGE LANG_KOREAN, SUBLANG_DEFAULT
 
+// 아이콘 (tools/dev/make-icon.py로 만든다)
+IDR_MAINFRAME           ICON                    "res\\mqmdemo.ico"
+
 IDD_DEMO DIALOGEX 0, 0, 570, 286
 STYLE DS_SETFONT | DS_CENTER | WS_MINIMIZEBOX | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "mqm 데모 - 조작판"

@@ -6,6 +6,9 @@
 
 LANGUAGE LANG_KOREAN, SUBLANG_DEFAULT
 
+// 아이콘 (tools/dev/make-icon.py로 만든다)
+IDR_MAINFRAME           ICON                    "res\\mqm.ico"
+
 IDD_TARGET DIALOGEX 0, 0, 440, 260
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "대상 선택"

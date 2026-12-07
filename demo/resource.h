@@ -1,6 +1,7 @@
 // resource.h - 데모 리소스 ID
 #pragma once
 
+#define IDR_MAINFRAME           100
 #define IDD_DEMO                101
 
 #define IDC_FLOOD_RATE          1001

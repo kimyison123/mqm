@@ -112,5 +112,8 @@
   <ItemGroup>
     <ResourceCompile Include="mqmdemo.rc" />
   </ItemGroup>
+  <ItemGroup>
+    <Image Include="res\mqmdemo.ico" />
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
